@@ -164,5 +164,8 @@ class CookieStore:
         # NEW: write cookie.txt from a Cookie: header string pasted in the GUI (mirrors write_sn_list).
         # reset the in-memory cache after writing so the next read() re-parses. Stored on a single line, with surrounding whitespace and newlines stripped.
         self.cookie = None
-        with open(self.cookie_path, 'w', encoding='utf-8') as f:
-            f.write(content.strip())
+        # atomic: a torn cookie.txt reads as "no cookie" and gets marked invalid.
+        # renew() is deliberately left as it was -- it runs inside the
+        # engine's cookie-refresh path, whose failure behaviour must not change.
+        from core.config import atomic_write_text
+        atomic_write_text(self.cookie_path, content.strip())

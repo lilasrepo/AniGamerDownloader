@@ -333,6 +333,19 @@ class FileRecovery(ConfigSandbox):
         self.assertEqual(self.read_config_file()['config_version'], 17.5)
         self.assertTrue(LOG.with_status(1))
 
+    def test_unreadable_file_is_kept_as_a_backup_before_the_reset(self):
+        with open(self.config_path, 'w', encoding='utf-8') as f:
+            f.write('{this is not json')
+        config.read_settings()
+        backups = [n for n in os.listdir(self.data_dir) if n.startswith('config.json.bak-')]
+        self.assertEqual(len(backups), 1)
+        with open(os.path.join(self.data_dir, backups[0]), encoding='utf-8') as f:
+            self.assertEqual(f.read(), '{this is not json')
+
+    def test_fresh_install_makes_no_backup(self):
+        config.read_settings()
+        self.assertEqual(os.listdir(self.data_dir), ['config.json'])
+
     def test_utf8_bom_is_tolerated_and_values_kept(self):
         self.write_config(dict(self.defaults(), check_frequency=17), bom=True)
         self.assertEqual(config.read_settings()['check_frequency'], 17)
@@ -365,6 +378,52 @@ class WriteSettings(ConfigSandbox):
         for _ in range(3):
             config.write_settings(config.read_settings())
         self.assertEqual(self.read_config_file()['bangumi_dir'], target)
+
+    def test_callers_dict_is_not_mutated(self):
+        # The engine hands write_settings the daemon's LIVE settings dict; deleting
+        # working_dir from it broke every later build until settings were re-read.
+        live = config.read_settings()
+        before = dict(live)
+        config.write_settings(live)
+        self.assertEqual(live, before)
+        self.assertIn('working_dir', live)
+
+    def test_write_is_atomic_and_leaves_no_temp_file(self):
+        config.write_settings(config.read_settings())
+        self.assertEqual(os.listdir(self.data_dir), ['config.json'])
+
+    def test_failed_write_keeps_the_previous_file(self):
+        self.write_config(dict(self.defaults(), check_frequency=42))
+        with mock.patch.object(config.os, 'replace', side_effect=OSError('disk full')):
+            with self.assertRaises(OSError):
+                config.write_settings(dict(config.read_settings(), check_frequency=7))
+        self.assertEqual(self.read_config_file()['check_frequency'], 42)
+        self.assertEqual(os.listdir(self.data_dir), ['config.json'])   # temp file cleaned up
+
+    def test_locked_destination_is_retried(self):
+        # Windows: os.replace raises PermissionError while another process holds
+        # the destination open (editor, antivirus). A short retry rides it out.
+        new_settings = dict(config.read_settings(), check_frequency=9)   # creates the file first
+        real_replace = os.replace
+        calls = []
+
+        def flaky(src, dst):
+            calls.append(src)
+            if len(calls) < 3:
+                raise PermissionError('locked')
+            return real_replace(src, dst)
+
+        with mock.patch.object(config.os, 'replace', side_effect=flaky), \
+                mock.patch.object(config.time, 'sleep'):
+            config.write_settings(new_settings)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(self.read_config_file()['check_frequency'], 9)
+
+    def test_sn_list_write_is_atomic(self):
+        config.write_sn_list('12345 all\n')
+        with open(self.sn_list_path, encoding='utf-8') as f:
+            self.assertEqual(f.read(), '12345 all\n')
+        self.assertEqual(os.listdir(self.data_dir), ['sn_list.txt'])
 
 
 # ---------------------------------------------------------------------------

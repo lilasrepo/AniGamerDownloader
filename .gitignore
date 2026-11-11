@@ -146,6 +146,8 @@ data/bangumi/
 
 # transient local backups
 data/*.bak*
+# temp half of an atomic write (config/cookie/sn_list/queue); may hold secrets
+data/*.tmp
 
 # WebView2 bootstrapper blob (build_desktop.bat re-downloads it on demand)
 shells/webview2/*.exe
@@ -161,3 +163,4 @@ CLAUDE.md
 # Local-only alt build path (PyInstaller .spec is *.spec-ignored above). The
 # public, verified build path is scripts/build_desktop.bat + CI.
 shells/build_desktop.ps1
+.agy-bridge/

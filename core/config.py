@@ -52,6 +52,39 @@ def get_max_multi_thread():
     return max_multi_thread
 
 
+def atomic_write_text(path, text):
+    """Replace ``path`` with ``text`` (UTF-8) via a temp file + ``os.replace``.
+
+    A plain ``open(path, 'w')`` truncates first, so a crash or a full disk
+    mid-write left a torn config.json -- which the next start could not parse and
+    reset to defaults. With the swap, readers see the old file or the new one,
+    never half of each. Unlike ``core.queue_store`` this RAISES on failure: the
+    caller is saving something the operator asked to keep.
+    """
+    tmp = path + '.tmp'
+    try:
+        with open(tmp, 'w', encoding='utf-8') as f:
+            f.write(text)
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                # Windows: the destination is briefly open in another process
+                # (an editor, an antivirus scan) -- os.replace refuses where a
+                # plain overwrite would have succeeded. Ride it out, then give up.
+                if attempt == 4:
+                    raise
+                time.sleep(0.2)
+    except BaseException:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def legalize_filename(filename):
     # Make the filename legal
     legal_filename = re.sub(r'\|+', '｜', filename)  # handle | , convert to fullwidth ｜
@@ -101,7 +134,14 @@ def get_sn_list_content():
 
 def __init_settings():
     if os.path.exists(config_path):
-        os.remove(config_path)
+        # Only reached when the existing file could not be read. Keep it instead
+        # of deleting it: a reset used to throw the operator's settings away.
+        backup = config_path + '.bak-' + time.strftime('%Y%m%d-%H%M%S')
+        try:
+            os.replace(config_path, backup)
+            __color_print(0, '無法讀取的設定檔已另存為 ' + backup, status=1, no_sn=True)
+        except OSError:
+            pass  # the write below replaces it either way
     settings = {'bangumi_dir': '',
                 'temp_dir': '',
                 'classify_bangumi': True,  # whether to create per-anime directories
@@ -205,8 +245,7 @@ def __init_settings():
                 'database_version': latest_database_version
                 }
     os.makedirs(data_dir, exist_ok=True)  # a fresh portable copy may not have a data/ directory yet
-    with open(config_path, 'w', encoding='utf-8') as f:
-        json.dump(settings, f, ensure_ascii=False, indent=4)
+    atomic_write_text(config_path, json.dumps(settings, ensure_ascii=False, indent=4))
 
 
 def __update_settings(old_settings):  # upgrade the config file
@@ -435,8 +474,7 @@ def __update_settings(old_settings):  # upgrade the config file
         new_settings.pop(_obsolete_key, None)
 
     new_settings['config_version'] = latest_config_version
-    with open(config_path, 'w', encoding='utf-8') as f:
-        json.dump(new_settings, f, ensure_ascii=False, indent=4)
+    atomic_write_text(config_path, json.dumps(new_settings, ensure_ascii=False, indent=4))
     msg = '設定檔從 v' + str(old_settings['config_version']) + ' 升級到 v' + str(latest_config_version) + ' 你的有效配置不會遺失!'
     __color_print(0, msg, status=2, no_sn=True)
 
@@ -758,7 +796,10 @@ def __remove_superfluous_logs(max_num):
 
 
 def write_settings(web_config):
-    web_config = read_settings(web_config)  # normalize the config
+    # Normalize a COPY: read_settings mutates its argument and the keys deleted
+    # below must not vanish from the caller's dict -- the engine passes the
+    # daemon's live settings here, and losing working_dir broke later builds.
+    web_config = read_settings(dict(web_config))
 
     # restore the config
     a = os.path.join(data_dir, 'bangumi')  # default anime directory
@@ -771,13 +812,11 @@ def write_settings(web_config):
     del web_config['AniGamerDownloader_version']
 
     # write the config to disk
-    with open(config_path, 'w', encoding='utf-8') as f:
-        json.dump(web_config, f, ensure_ascii=False, indent=4)
+    atomic_write_text(config_path, json.dumps(web_config, ensure_ascii=False, indent=4))
 
 
 def write_sn_list(sn_list_content):
-    with open(sn_list_path, 'w', encoding='utf-8') as f:
-        f.write(sn_list_content)
+    atomic_write_text(sn_list_path, sn_list_content)
 
 
 def get_local_ip():
