@@ -26,6 +26,7 @@ import os
 import re
 import io
 import ipaddress
+import socket
 import zipfile
 import sqlite3
 import threading
@@ -52,6 +53,7 @@ from app import daemon
 from app.daemon import __cui as cui
 from app.daemon import read_db_all, reset_db_status, redownload, cookies
 from app.daemon import delete_db_rows, sns_still_tracked
+from app.web import guard
 
 # Shared runtime state (progress / pending / flags) — the SAME object the daemon
 # mutates. Read it through `daemon.state` so both layers stay coherent.
@@ -89,6 +91,34 @@ id_list_path = os.path.join(Config.get_web_dir(), 'static', 'js', 'settings_id_l
 with open(id_list_path, 'r', encoding='utf-8') as f:
     id_list = re.sub(r'(var id_list\s*=\s*|\s*\n?)', '', f.read()).replace('\'', '"')
     id_list = json.loads(id_list)
+
+
+# ---------------------------------------------------------------------------
+# Request guard + response headers (rules and rationale: app/web/guard.py).
+# Registered at import time, so it runs BEFORE BasicAuth's own before_request.
+# ---------------------------------------------------------------------------
+_MACHINE_NAME = socket.gethostname()
+
+
+@app.before_request
+def _guard_request():
+    if not guard.host_allowed(request.host, _MACHINE_NAME):
+        return jsonify({'status': 403, 'error': 'host not allowed'}), 403
+    if not guard.origin_allowed(request.method, request.headers.get('Origin'),
+                                request.headers.get('Sec-Fetch-Site'), request.host):
+        return jsonify({'status': 403, 'error': 'cross-site request refused'}), 403
+    return None
+
+
+@app.after_request
+def _security_headers(resp):
+    resp.headers.setdefault('X-Content-Type-Options', 'nosniff')
+    # The dashboard is never meant to be framed (clickjacking). A fuller CSP
+    # (script-src etc.) is deliberately NOT set here: pywebview builds its JS
+    # bridge with `new Function`, so it needs testing in the real desktop window.
+    resp.headers.setdefault('X-Frame-Options', 'DENY')
+    resp.headers.setdefault('Content-Security-Policy', "frame-ancestors 'none'")
+    return resp
 
 
 @app.route('/')
@@ -151,7 +181,8 @@ def manual_task():
         thread_limit = thread
 
     def run_cui():
-        cui(data['sn'], resolution, mode, thread_limit, [], classify=data['classify'], realtime_show=False, cui_danmu=data['danmu'])
+        cui(data['sn'], resolution, mode, thread_limit, [], classify=data['classify'], realtime_show=False,
+            cui_danmu=data['danmu'], standalone=False)
 
     server = threading.Thread(target=run_cui)
     err_print(0, 'Dashboard', '通過 Web 控制臺下達了手動任務', no_sn=True, status=2)
@@ -206,9 +237,12 @@ def tasks_progress_json():
     # pending = scheduled tasks still waiting for a concurrency slot;
     # queue = the manual queue, staged by the operator and not started yet.
     # The queue is served from memory, so adding it costs the poll nothing.
+    # batch = the pause state, so an auto-pause shows up within one poll instead of
+    # only when the operator next switches tabs.
     return jsonify({'active': state.tasks_progress_rate,
                     'pending': state.pending_tasks,
-                    'queue': queue_store.store.list()})
+                    'queue': queue_store.store.list(),
+                    'batch': _batch_state()})
 
 
 def _tail_lines(path, n):
@@ -444,23 +478,33 @@ def _dispatch_queue_items(items):
             'status': '準備中（解析或等待下載槽）',
         })
 
+    def run_one(item):
+        sn = item.get('sn')
+        if item.get('kind') == 'manual':
+            o = item.get('options') or {}
+            # standalone=False: share the daemon's limiter instead of replacing it.
+            # __cui always leaves through sys.exit; run_items turns that into an
+            # outcome, so the return below is never reached.
+            cui(sn, o.get('resolution'), o.get('mode'), o.get('thread'), [],
+                classify=o.get('classify', True), realtime_show=False,
+                cui_danmu=o.get('danmu', False), standalone=False)
+            return queue_store.OUTCOME_NEUTRAL
+        return redownload(sn)
+
+    def requeue(rest):
+        # put the never-run items back as staged -- but never overwrite an entry
+        # the operator re-added meanwhile (add() replaces on the same kind:sn)
+        staged = {i['id'] for i in queue_store.store.list()}
+        queue_store.store.add([i for i in rest if i.get('id') not in staged])
+
+    try:
+        limit = int(daemon.settings.get('auto_pause_after_failures') or 0)
+    except (TypeError, ValueError):
+        limit = 0
+
     def run():
-        for item in items:
-            sn = item.get('sn')
-            try:
-                if item.get('kind') == 'manual':
-                    o = item.get('options') or {}
-                    cui(sn, o.get('resolution'), o.get('mode'), o.get('thread'), [],
-                        classify=o.get('classify', True), realtime_show=False,
-                        cui_danmu=o.get('danmu', False))
-                else:
-                    redownload(sn)
-            except Exception as e:
-                err_print(sn, '下載佇列', '任務異常, 跳過此項繼續: ' + str(e), status=1)
-            finally:
-                # a crash before the download registered progress must not leave
-                # a ghost in 待處理
-                state.pending_tasks.pop(int(sn), None)
+        queue_store.run_items(items, run_one, state.pending_tasks,
+                              failure_limit=limit, requeue=requeue)
 
     threading.Thread(target=run, daemon=True).start()
 
@@ -528,15 +572,19 @@ def queue_clear():
     return jsonify({'status': 200, 'removed': removed, 'items': []})
 
 
+def _batch_state():
+    # The batch-download pause state (and WHY it is paused), plus whether the
+    # daemon is running (pause has no effect in app-only mode).
+    return {'paused': state.batch_download_paused,
+            'daemon': state.daemon_running,
+            'reason': state.pause_reason,
+            'failures': state.consecutive_failures,
+            'last_failure': state.last_failure}
+
+
 @app.route('/batch/status', methods=['GET'])
 def batch_status():
-    # Report the batch-download pause state (and WHY it is paused), plus whether
-    # the daemon is running (pause has no effect in app-only mode).
-    return jsonify({'paused': state.batch_download_paused,
-                    'daemon': state.daemon_running,
-                    'reason': state.pause_reason,
-                    'failures': state.consecutive_failures,
-                    'last_failure': state.last_failure})
+    return jsonify(_batch_state())
 
 
 @app.route('/batch/pause', methods=['POST'])

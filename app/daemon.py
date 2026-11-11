@@ -50,6 +50,7 @@ from core.danmu import Danmu
 from core.types import Paths
 from core.logging import err_print, get_last_diag, reset_last_diag
 from core import db as _db
+from core.queue_store import OUTCOME_OK, OUTCOME_FAILED, OUTCOME_NEUTRAL
 from app.state import AppState
 
 # ---------------------------------------------------------------------------
@@ -400,6 +401,9 @@ def init_db():
 
 def redownload(sn):
     # Web dashboard "download now": immediately re-download a given sn, updating the database when done.
+    # Returns a core.queue_store OUTCOME_* value so the queue's failure guard can
+    # tell a site/parse failure (FAILED) from results that say nothing about the
+    # site's health (NEUTRAL: duplicate request, permanent quality skip, db error).
     sn = int(sn)
 
     # in-flight dedup
@@ -407,7 +411,7 @@ def redownload(sn):
     if sn in state.redownloading:
         state.redownloading_locker.release()
         err_print(sn, '重新下載', '該集正在下載中, 跳過重複請求', status=1)
-        return False
+        return OUTCOME_NEUTRAL
     state.redownloading.add(sn)
     state.redownloading_locker.release()
 
@@ -417,7 +421,7 @@ def redownload(sn):
         if anime['failed']:
             state.thread_limiter.release()
             err_print(sn, '重新下載', '影片資訊抓取失敗, 取消', status=1)
-            return False
+            return OUTCOME_FAILED
         anime = anime['anime']
 
         result = None
@@ -437,9 +441,9 @@ def redownload(sn):
                 mark_db_skipped(sn, getattr(result, 'available', 0))
                 err_print(sn, '已跳過', (result.error or '不符合畫質設定')
                           + '. 已標記為跳過; 要重來請先調整畫質設定再按重置.', status=1)
-                return False
+                return OUTCOME_NEUTRAL
             err_print(sn, '重新下載失敗', 'title=\"' + anime.get_title() + '\"', status=1)
-            return False
+            return OUTCOME_FAILED
 
         try:
             try:
@@ -452,12 +456,12 @@ def redownload(sn):
             state.thread_limiter.release()
             err_print(sn, '重新下載', 'db 更新失敗: ' + str(e), status=1)
             err_print(sn, '重新下載', '異常詳情:\n' + traceback.format_exc(), status=1, display=False)
-            return False
+            return OUTCOME_NEUTRAL  # the download itself worked; not a site failure
 
         download_cd = threading.Thread(target=download_cd_counter)
         download_cd.start()
         err_print(sn, '重新下載完成', status=2)
-        return True
+        return OUTCOME_OK
     finally:
         state.redownloading.discard(sn)
 
@@ -695,6 +699,9 @@ def __download_only(sn, dl_resolution='', dl_save_dir='', realtime_show_file_siz
 
     anime = build_anime(sn)
     if anime['failed']:
+        # Release before leaving: under the daemon the limiter is the SHARED one,
+        # and a leaked permit would stall every later download until restart.
+        state.thread_limiter.release()
         sys.exit(1)
     anime = anime['anime']
 
@@ -732,9 +739,11 @@ def __download_only(sn, dl_resolution='', dl_save_dir='', realtime_show_file_siz
             if int(sn) in state.tasks_progress_rate.keys():
                 state.tasks_progress_rate[int(sn)]['status'] = '失敗! 重啟中'
             time.sleep(10)
-            anime.renew()
 
             try:
+                # inside the try: renew() re-parses the page and can leave through
+                # sys.exit, which used to skip the limiter release above
+                anime.renew()
                 if dl_resolution:
                     anime.download(dl_resolution, dl_save_dir, realtime_show_file_size=realtime_show_file_size, classify=classify)
                 else:
@@ -791,11 +800,17 @@ def __get_danmu_only(sn, bangumi_name, video_path):
 
 
 def __cui(sn, cui_resolution, cui_download_mode, cui_thread_limit, ep_range,
-          cui_save_dir='', classify=True, get_info=False, user_cmd=False, realtime_show=True, cui_danmu=False):
-    state.thread_limiter = threading.Semaphore(cui_thread_limit)
-
+          cui_save_dir='', classify=True, get_info=False, user_cmd=False, realtime_show=True, cui_danmu=False,
+          standalone=True):
+    # standalone=True is the CLI one-shot: this call owns the process, so it sets
+    # its own concurrency cap and danmu flag. The web layer passes False -- there
+    # the limiter and the flag belong to the running daemon (and to other queue
+    # runs); replacing them made in-flight workers release onto a different
+    # semaphore and silently flipped danmu for scheduled downloads.
     global danmu
-    danmu = cui_danmu
+    if standalone:
+        state.thread_limiter = threading.Semaphore(cui_thread_limit)
+        danmu = cui_danmu
 
     if realtime_show:
         if cui_thread_limit == 1 or cui_download_mode in ('single', 'latest', 'largest-sn'):
@@ -1038,7 +1053,7 @@ def check_new_version():
 
 
 def do_request(url, headers, cookies, params=None):
-    return requests.get(url, headers=headers, cookies=cookies, params=params)
+    return requests.get(url, headers=headers, cookies=cookies, params=params, timeout=30)
 
 
 def parse_anime(soup, animes, headers, cookies):
@@ -1063,8 +1078,8 @@ def export_my_anime():
         'https://ani.gamer.com.tw',
         'authority':
         'ani.gamer.com.tw',
-        'user-agent':
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/85.0.4183.83 Safari/537.36',
+        # the UA must match the browser that produced the cookie (config `ua`)
+        'user-agent': settings['ua'],
     }
 
     my_cookies = cookies.read()
@@ -1082,10 +1097,12 @@ def export_my_anime():
             if not parse_anime(soup, animes, header, my_cookies):
                 break
         else:
+            # stop: without this the loop re-requested forever with the account cookie
             err_print(0, f"匯入我的動畫失敗，狀態碼{bahamygatherPage.status_code}", status=1, no_sn=True)
+            break
         page += 1
 
-    with open("my_anime.txt", "w", encoding="utf-8") as f:
+    with open(os.path.join(working_dir, "my_anime.txt"), "w", encoding="utf-8") as f:
         for anime in animes:
             f.write(f"{anime['sn']} all <{anime['name']}>\n")
 

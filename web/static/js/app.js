@@ -51,9 +51,6 @@ function renderJson() {
 			case 'text':
 			case 'number':
 			case 'password':
-				if (id === 'multi-thread') { // default thread count for manual tasks
-					byId('manual_thread_limit').value = dataArrays[id];
-				}
 				el.value = dataArrays[id];
 				break;
 			case 'checkbox':
@@ -134,7 +131,7 @@ async function readSettings() {
 
 function getUA() {
 	byId('ua').value = navigator.userAgent;
-	alert('已取得當前瀏覽器UA');
+	showToast('已取得當前瀏覽器 UA，記得按儲存。');
 }
 
 // ---- manual task ------------------------------------------------------------
@@ -142,7 +139,7 @@ function getUA() {
 async function readManualConfig() {
 	const link = byId('manual_link').value;
 	if (link.length === 0) {
-		alert('請輸入影片連結！');
+		showToast('請輸入影片連結或 sn。', 'error');
 		return;
 	}
 
@@ -161,8 +158,6 @@ async function readManualConfig() {
 			mode: byId('manual_mode').value,
 			resolution: byId('manual_resolution').value,
 			classify: byId('manual_classify').checked,
-			thread: byId('manual_thread_limit').value,
-			danmu: byId('manual_danmu').checked,
 		},
 	}]);
 }
@@ -247,6 +242,16 @@ let monitorActive = false; // true only while the Monitor tab is the active tab
 let timer = null;          // setTimeout handle for the next poll
 let controller = null;     // AbortController for the in-flight fetch
 let inFlight = false;      // guards against overlapping requests
+let pollFailures = 0;      // consecutive failed polls; 3 in a row raises the banner
+const POLL_FAILURES_BEFORE_BANNER = 3;
+
+// Persistent notice while the dashboard cannot reach the program. Empty text hides it.
+function setConnBanner(text) {
+	const el = byId('conn_banner');
+	if (!el) return;
+	el.textContent = text || '';
+	el.hidden = !text;
+}
 
 // Polling is allowed only when the monitor tab is active and the page is visible.
 function canPoll() {
@@ -325,6 +330,9 @@ function renderTasks(payload) {
 	payload = payload && typeof payload === 'object' ? payload : {};
 	renderWorkList(payload.active || {}, payload.pending || {});
 	renderQueue(payload.queue || []);
+	// the pause state rides on every poll, so an auto-pause shows up within a
+	// second instead of only when the operator next switches tabs
+	if (payload.batch) setBatchState(payload.batch);
 }
 
 // ---- manual download queue ---------------------------------------------------
@@ -531,7 +539,9 @@ function poll() {
 	Promise.all([
 		fetch(POLL_URL, opts).then(function (resp) {
 			if (!resp.ok) {
-				throw new Error('HTTP ' + resp.status);
+				const err = new Error('HTTP ' + resp.status);
+				err.httpStatus = resp.status;
+				throw err;
 			}
 			return resp.json();
 		}),
@@ -543,11 +553,22 @@ function poll() {
 		}),
 	])
 		.then(function (results) {
+			pollFailures = 0;
+			setConnBanner('');
 			renderTasks(results[0]);
 			if (results[1]) renderLog(results[1]);
 		})
-		.catch(function () {
-			// swallow network / abort errors; the next poll will retry
+		.catch(function (err) {
+			// stopPolling() aborts the request on every tab switch / hidden page:
+			// that is us, not a lost connection
+			if (err && err.name === 'AbortError') return;
+			pollFailures += 1;
+			if (pollFailures < POLL_FAILURES_BEFORE_BANNER) return;   // the next poll retries
+			if (err && (err.httpStatus === 401 || err.httpStatus === 403)) {
+				setConnBanner('控制臺拒絕了請求（HTTP ' + err.httpStatus + '）。請重新整理頁面，並確認登入與網址。');
+			} else {
+				setConnBanner('與 AniGamerDownloader 失去連線，程式可能已停止。重新啟動後此頁會自動恢復。');
+			}
 		})
 		.finally(function () {
 			inFlight = false;
@@ -762,7 +783,7 @@ async function doReset(sns) {
 		await postJson('/db_reset', { sns });
 		await loadInventory();
 	} catch (e) {
-		alert('重置失敗：' + e.message);
+		showToast('重置失敗：' + e.message, 'error');
 	}
 }
 
@@ -798,7 +819,7 @@ async function doDelete(sns, label) {
 		await loadInventory();
 		return (result.count || 0) > 0;
 	} catch (e) {
-		alert('移除失敗：' + e.message);
+		showToast('移除失敗：' + e.message, 'error');
 		return false;
 	}
 }
@@ -831,14 +852,14 @@ async function purgeMissing(btn) {
 		if (!resp.ok) throw new Error('HTTP ' + resp.status);
 		info = await resp.json();
 	} catch (e) {
-		alert('掃描失敗：' + e.message);
+		showToast('掃描失敗：' + e.message, 'error');
 		return;
 	} finally {
 		btn.disabled = false;
 		btn.textContent = orig;
 	}
 
-	if (!info.total) { alert('沒有任何「缺檔」紀錄，不需要清理。'); return; }
+	if (!info.total) { showToast('沒有任何「缺檔」紀錄，不需要清理。'); return; }
 
 	const lines = ['將從資料庫移除 ' + info.total + ' 筆「缺檔」紀錄（硬碟檔案不會被動到）：', ''];
 	info.series.forEach((s) => lines.push('  ・《' + s.anime_name + '》 ' + s.count + ' 集'));
@@ -851,9 +872,9 @@ async function purgeMissing(btn) {
 	try {
 		const result = await postJson('/db_delete', { sns: info.sns, confirmed: true });
 		await loadInventory();
-		alert('已移除 ' + (result.count || 0) + ' 筆資料庫紀錄。');
+		showToast('已移除 ' + (result.count || 0) + ' 筆資料庫紀錄。');
 	} catch (e) {
-		alert('移除失敗：' + e.message);
+		showToast('移除失敗：' + e.message, 'error');
 	}
 }
 
@@ -864,7 +885,7 @@ async function doVerify(sns, btn) {
 		sns = [];
 		inventoryData.forEach((s) => s.episodes.forEach((e) => { if (e.exists) sns.push(e.sn); }));
 	}
-	if (!sns.length) { alert('沒有可驗證的檔案 (硬碟上找不到任何已下載檔)。'); return; }
+	if (!sns.length) { showToast('沒有可驗證的檔案（硬碟上找不到任何已下載檔）。'); return; }
 	btn = btn || byId('invVerifyBtn');
 	const orig = btn.textContent;
 	btn.disabled = true;
@@ -877,7 +898,7 @@ async function doVerify(sns, btn) {
 			if (b) setBadge(b, results[sn]);
 		});
 	} catch (e) {
-		alert('驗證失敗：' + e.message);
+		showToast('驗證失敗：' + e.message, 'error');
 		sns.forEach((sn) => { const b = byId('inv_badge_' + sn); if (b) setBadge(b, 'suspect'); });
 	} finally {
 		btn.disabled = false;
@@ -939,11 +960,11 @@ function applyBatchState() {
 async function checkNow() {
 	try {
 		const r = await postJson('/daemon/check_now', {});
-		alert('已觸發立即檢查，daemon 將馬上掃描一次 sn_list。'
-			+ (r && r.resumed ? '\n（原本處於暫停狀態，已一併解除）' : ''));
+		showToast('已觸發立即檢查，馬上掃描一次片單。'
+			+ (r && r.resumed ? '（原本處於暫停狀態，已一併解除）' : ''));
 		await refreshBatchStatus();
 	} catch (e) {
-		alert('觸發失敗：' + e.message);
+		showToast('觸發失敗：' + e.message, 'error');
 	}
 }
 
@@ -1123,26 +1144,30 @@ async function accountCheckNow() {
 }
 
 async function shutdownApp() {
-	if (!confirm('確定要停止整個 AniGamerDownloader 程式？\n進行中的下載會中斷，需重新執行 aniGamer.bat（系統匣）才能再使用。')) return;
+	if (!confirm('確定要停止整個 AniGamerDownloader 程式？\n進行中的下載會中斷，需重新執行 aniGamer.bat 才能再使用。')) return;
 	try {
 		await postJson('/shutdown', {});
 	} catch (e) {
 		// the server may shut down before responding; a dropped connection is expected
 	}
-	alert('已送出停止指令，程式即將關閉（控制臺將失去連線）。');
+	showToast('已送出停止指令，程式即將關閉（控制臺將失去連線）。');
+}
+
+// s = {paused, daemon, reason, failures, last_failure} from /batch/status or the poll.
+function setBatchState(s) {
+	batchPaused = !!s.paused;
+	batchDaemon = !!s.daemon;
+	batchReason = s.reason || '';
+	batchFailures = s.failures || 0;
+	batchLastFailure = s.last_failure || '';
+	applyBatchState();
 }
 
 async function refreshBatchStatus() {
 	try {
 		const resp = await fetch('/batch/status');
 		if (!resp.ok) throw new Error('HTTP ' + resp.status);
-		const s = await resp.json();
-		batchPaused = !!s.paused;
-		batchDaemon = !!s.daemon;
-		batchReason = s.reason || '';
-		batchFailures = s.failures || 0;
-		batchLastFailure = s.last_failure || '';
-		applyBatchState();
+		setBatchState(await resp.json());
 	} catch (e) {
 		// leave the control as-is on error
 	}
@@ -1153,7 +1178,7 @@ async function toggleBatch() {
 		await postJson(batchPaused ? '/batch/resume' : '/batch/pause', {});
 		await refreshBatchStatus();
 	} catch (e) {
-		alert('切換失敗：' + e.message);
+		showToast('切換失敗：' + e.message, 'error');
 	}
 }
 

@@ -27,7 +27,7 @@
 					</svg>
 				</button>
 				<button id="shutdownBtn" type="button" class="btn btn-danger tip-end" disabled
-					data-tip="完全結束 AniGamerDownloader 程式本身（含背景自動下載與此控制臺）。進行中的下載會中斷，需重新執行 aniGamer.bat（系統匣）才能再使用。">
+					data-tip="完全結束 AniGamerDownloader 程式本身（含背景自動下載與此控制臺）。進行中的下載會中斷，需重新執行 aniGamer.bat 才能再使用。">
 					<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
 						<path d="M12 4v9"></path>
 						<path d="M6.6 7.4a8 8 0 1 0 10.8 0"></path>
@@ -179,17 +179,9 @@
 									<option value="360">360P</option>
 								</select>
 							</label>
-							<label class="field span-full">
-								<span class="field-label">最大並發下載數</span>
-								<input id="manual_thread_limit" type="number" min="1" step="1" placeholder="正整數">
-							</label>
 							<label class="field switch span-full">
 								<span class="field-label">建立番劇資料夾</span>
 								<span class="switch-control"><input id="manual_classify" type="checkbox" checked><span class="slider"></span></span>
-							</label>
-							<label class="field switch span-full">
-								<span class="field-label">下載彈幕</span>
-								<span class="switch-control"><input id="manual_danmu" type="checkbox"><span class="slider"></span></span>
 							</label>
 						</div>
 						<div class="actions">
@@ -282,11 +274,11 @@
 
 							<label class="field">
 								<span class="field-label">最大並發下載數</span>
-								<input id="multi-thread" type="number" min="1" step="1" placeholder="正整數">
+								<input id="multi-thread" type="number" min="1" max="5" step="1" placeholder="1–5">
 							</label>
 							<label class="field">
 								<span class="field-label">最大並發分段數</span>
-								<input id="multi_downloading_segment" type="number" min="1" step="1" placeholder="正整數">
+								<input id="multi_downloading_segment" type="number" min="1" max="5" step="1" placeholder="1–5">
 							</label>
 							<label class="field">
 								<span class="field-label">下載冷卻時間（秒）</span>
@@ -454,6 +446,7 @@
 		</main>
 
 		<!-- Transient notice (replaces alert() for outcomes needing no acknowledgement) -->
+		<div id="conn_banner" class="conn-banner" role="alert" hidden></div>
 		<div id="toast" class="toast" role="status" aria-live="polite"></div>
 
 		<!-- Submit-request dialog -->

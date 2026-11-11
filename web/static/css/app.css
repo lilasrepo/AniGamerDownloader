@@ -635,6 +635,27 @@ textarea:focus {
 }
 
 /* ==========================================================================
+   CONNECTION BANNER (the poll stopped getting answers — stays until it recovers)
+   ========================================================================== */
+
+.conn-banner {
+	position: fixed;
+	left: 50%;
+	bottom: var(--sp-5);
+	transform: translateX(-50%);
+	z-index: 69;
+	max-width: min(40rem, calc(100vw - 3rem));
+	padding: 0.7rem 1rem;
+	background: var(--danger);
+	color: #FFFFFF;
+	border-radius: var(--radius);
+	font-size: var(--fs-sm);
+	line-height: 1.6;
+	box-shadow: var(--shadow-lg);
+}
+.conn-banner[hidden] { display: none; }
+
+/* ==========================================================================
    DIALOGS
    ========================================================================== */
 

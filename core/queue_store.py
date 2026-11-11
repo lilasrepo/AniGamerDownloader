@@ -204,5 +204,73 @@ def _normalise(raw, stamp):
     }
 
 
+# ---------------------------------------------------------------------------
+# Dispatch loop
+#
+# Pure on purpose (no Flask, no daemon import): the web layer injects how one
+# item is run, so the loop itself can be unit-tested offline.
+# ---------------------------------------------------------------------------
+OUTCOME_OK = 'ok'            # the item downloaded: clears the failure streak
+OUTCOME_FAILED = 'failed'    # parse / download failure: counts toward the streak
+OUTCOME_NEUTRAL = 'neutral'  # says nothing about the site (duplicate request,
+                             # permanent quality skip, or an outcome we cannot see)
+
+
+def run_items(items, run_one, pending, failure_limit=0, requeue=None, logger=None):
+    """Run staged ``items`` one after another; returns ``{'ran', 'failed', 'requeued'}``.
+
+    ``run_one(item)`` returns one of the ``OUTCOME_*`` values. It may also leave
+    by ``SystemExit`` -- ``app.daemon.__cui`` ALWAYS ends in ``sys.exit`` -- which
+    must end that ONE item, not the loop: it used to escape an ``except
+    Exception`` and silently drop every later item of the batch. Exit code 0 is
+    'finished, outcome unknown' (neutral); anything else is a failure.
+
+    ``pending`` is the registry the dashboard reads (``state.pending_tasks``); an
+    item is popped from it when it finishes, whatever happened.
+
+    ``failure_limit`` consecutive failures abort the run: a broken site (removed
+    endpoint, dead cookie) must not get one failing parse chain per queued item.
+    The items that never ran are handed to ``requeue`` so the operator can start
+    them again later -- they go back to being staged, nothing restarts by itself.
+    ``failure_limit`` < 1 disables the guard.
+    """
+    log = logger or err_print
+    ran = failed = 0
+    streak = 0
+    items = list(items)
+    for index, item in enumerate(items):
+        sn = item.get('sn')
+        try:
+            outcome = run_one(item)
+        except SystemExit as e:
+            outcome = OUTCOME_NEUTRAL if e.code in (0, None) else OUTCOME_FAILED
+        except Exception as e:
+            log(sn, '下載佇列', '任務異常, 跳過此項繼續: ' + str(e), status=1)
+            outcome = OUTCOME_FAILED
+        finally:
+            # a crash before the download registered progress must not leave a
+            # ghost row on the dashboard
+            pending.pop(int(sn), None)
+        ran += 1
+        if outcome == OUTCOME_FAILED:
+            failed += 1
+            streak += 1
+        elif outcome == OUTCOME_OK:
+            streak = 0
+
+        rest = items[index + 1:]
+        if failure_limit and failure_limit >= 1 and streak >= failure_limit and rest:
+            for r in rest:
+                pending.pop(int(r.get('sn')), None)
+            if requeue is not None:
+                requeue(rest)
+            log(0, '下載佇列',
+                '連續 %d 項失敗, 已停止本次佇列; 剩餘 %d 項放回佇列. '
+                '請先用「網站健檢」/「帳號健檢」找出原因再按開始.' % (streak, len(rest)),
+                no_sn=True, status=1)
+            return {'ran': ran, 'failed': failed, 'requeued': len(rest)}
+    return {'ran': ran, 'failed': failed, 'requeued': 0}
+
+
 # ONE store shared by the daemon and the Flask app (same process).
 store = QueueStore()

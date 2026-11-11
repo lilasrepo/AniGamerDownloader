@@ -218,6 +218,77 @@ class Concurrency(QueueTestCase):
         self.assertEqual(len(self.read_file()), threads * per)
 
 
+class RunItems(unittest.TestCase):
+    """queue_store.run_items -- the dispatch loop behind 開始."""
+
+    def setUp(self):
+        LOG.clear()
+        self.items = [{'id': 'manual:1', 'kind': 'manual', 'sn': 1},
+                      {'id': 'db:2', 'kind': 'db', 'sn': 2},
+                      {'id': 'db:3', 'kind': 'db', 'sn': 3},
+                      {'id': 'db:4', 'kind': 'db', 'sn': 4}]
+        self.pending = {i['sn']: {'name': ''} for i in self.items}
+        self.ran = []
+        self.requeued = []
+
+    def run_with(self, behaviour, limit=0):
+        """behaviour: {sn: outcome | BaseException instance}; default OUTCOME_OK."""
+        def run_one(item):
+            self.ran.append(item['sn'])
+            result = behaviour.get(item['sn'], queue_store.OUTCOME_OK)
+            if isinstance(result, BaseException):
+                raise result
+            return result
+        return queue_store.run_items(self.items, run_one, self.pending, failure_limit=limit,
+                                     requeue=self.requeued.extend)
+
+    def test_system_exit_ends_one_item_not_the_batch(self):
+        # __cui always leaves through sys.exit(0); the items after it must still run
+        summary = self.run_with({1: SystemExit(0)})
+        self.assertEqual(self.ran, [1, 2, 3, 4])
+        self.assertEqual(self.pending, {})
+        self.assertEqual(summary, {'ran': 4, 'failed': 0, 'requeued': 0})
+
+    def test_exception_is_logged_and_the_batch_continues(self):
+        summary = self.run_with({2: RuntimeError('boom')})
+        self.assertEqual(self.ran, [1, 2, 3, 4])
+        self.assertEqual(self.pending, {})
+        self.assertEqual(summary['failed'], 1)
+        self.assertEqual(len(LOG.with_status(1)), 1)
+
+    def test_consecutive_failures_stop_the_run_and_requeue_the_rest(self):
+        F = queue_store.OUTCOME_FAILED
+        summary = self.run_with({1: SystemExit(1), 2: F, 3: F, 4: F}, limit=2)
+        self.assertEqual(self.ran, [1, 2])                       # 3 and 4 never issued a request
+        self.assertEqual([i['sn'] for i in self.requeued], [3, 4])
+        self.assertEqual(self.pending, {})                       # no ghost rows for 3 and 4
+        self.assertEqual(summary, {'ran': 2, 'failed': 2, 'requeued': 2})
+
+    def test_a_success_resets_the_streak(self):
+        F = queue_store.OUTCOME_FAILED
+        self.run_with({1: F, 3: F}, limit=2)                     # fail, ok, fail, ok
+        self.assertEqual(self.ran, [1, 2, 3, 4])
+        self.assertEqual(self.requeued, [])
+
+    def test_neutral_outcomes_neither_count_nor_reset(self):
+        F, N = queue_store.OUTCOME_FAILED, queue_store.OUTCOME_NEUTRAL
+        # exit code 0 (item 1) and an explicit neutral (item 3) are both invisible
+        self.run_with({1: SystemExit(0), 2: F, 3: N, 4: F}, limit=2)
+        self.assertEqual(self.ran, [1, 2, 3, 4])                 # the 2nd failure is the last item
+        self.assertEqual(self.requeued, [])
+        self.ran.clear()
+        self.pending = {i['sn']: {} for i in self.items}
+        self.run_with({1: F, 2: N, 3: F}, limit=2)               # neutral did not reset the streak
+        self.assertEqual(self.ran, [1, 2, 3])
+        self.assertEqual([i['sn'] for i in self.requeued], [4])
+
+    def test_limit_zero_disables_the_guard(self):
+        F = queue_store.OUTCOME_FAILED
+        self.run_with({1: F, 2: F, 3: F, 4: F}, limit=0)
+        self.assertEqual(self.ran, [1, 2, 3, 4])
+        self.assertEqual(self.requeued, [])
+
+
 class ModuleSurface(unittest.TestCase):
     def test_kinds(self):
         self.assertEqual(set(queue_store.KINDS), {'db', 'manual'})
