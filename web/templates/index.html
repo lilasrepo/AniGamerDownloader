@@ -135,6 +135,7 @@
 						</div>
 						<div class="section" style="margin-top: var(--sp-4)">
 							<textarea id="sn_list" rows="16" spellcheck="false"></textarea>
+							<pre id="sn_list_warnings" class="doctor-result" role="status" hidden></pre>
 							<div class="actions actions-top">
 								<dl class="legend">
 									<dt>all</dt><dd>下載全部集數</dd>
@@ -200,6 +201,8 @@
 				<p class="intro" style="margin-top: var(--sp-4)">重新整理會掃描檔案是否存在（快）；深度驗證會對「已下載」的檔案跑 ffprobe 檢查完整性（慢）。缺檔或不完整者可單集或整部重置／立即重新下載。</p>
 				<div class="inv-actions">
 					<span id="inv_summary" class="inv-summary"></span>
+					<input id="invSearch" type="search" class="inv-sn-input" placeholder="搜尋番名" aria-label="搜尋番名">
+					<label class="log-autoscroll" data-tip="只列出有「缺檔」或「大小可疑」集數的番劇。"><input id="invProblemsOnly" type="checkbox"> 只看有問題</label>
 					<button id="invRefreshBtn" type="button" class="btn btn-secondary">重新整理</button>
 					<button id="invVerifyBtn" type="button" class="btn btn-secondary">深度驗證 (ffprobe)</button>
 					<button id="invPurgeBtn" type="button" class="btn btn-danger tip-end"
@@ -439,6 +442,9 @@
 					<p class="hint">備份含帳號 cookie（機密），請妥善保管、勿外流；換電腦時可用它還原設定、清單與下載紀錄。</p>
 					<a class="btn btn-secondary tip-end" href="/backup" download
 						data-tip="下載一份包含 config.json、cookie.txt、sn_list.txt 與下載紀錄資料庫的 zip，可在換電腦時還原。內含帳號 cookie（機密），請妥善保管。">備份資料 (zip)</a>
+					<button id="restoreBtn" type="button" class="btn btn-secondary tip-end"
+						data-tip="選一份先前下載的備份 zip，把設定、cookie、片單與下載紀錄換成它的內容。目前的檔案會先自動另存一份。需先暫停自動批次，且沒有下載在進行。">還原備份…</button>
+					<input id="restoreFile" type="file" accept=".zip,application/zip" hidden>
 					<button id="reloadBtn" type="button" class="btn btn-secondary">重載配置</button>
 					<button id="saveBtn" type="button" class="btn btn-primary">儲存設定</button>
 				</div>

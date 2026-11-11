@@ -25,13 +25,24 @@ the engine's ``int(self._sn)`` emit keys and the original daemon code.
 """
 
 import threading
+import time
+
+# Seconds of observed progress needed before a remaining-time estimate is shown;
+# below this the slope is noise.
+ETA_MIN_SECONDS = 5
 
 
 class AppState:
     def __init__(self, *, multi_thread=1, multi_upload=3):
         # ----- progress / pending registries (were Config globals) -----
-        # {sn(int): {'rate': float, 'filename': str, 'status': str}}
+        # {sn(int): {'rate': float, 'filename': str, 'status': str, 'eta': int|None}}
+        # eta = estimated seconds left, derived HERE from how fast `rate` moves
+        # (the engine only reports a percentage, and its happy path stays as is).
         self.tasks_progress_rate = {}
+        # {sn: (t0, rate0, last_rate)} -- kept out of the registry above, which is
+        # served to the dashboard as JSON.
+        self._progress_base = {}
+        self._clock = time.monotonic
         # {sn(int): {'name': str, 'episode': str}}
         self.pending_tasks = {}
 
@@ -85,6 +96,12 @@ class AppState:
             self.consecutive_failures = 0
             self.last_failure = ''
 
+    def pause(self, reason):
+        """Pause the batch for ``reason`` ('user' / 'startup'); the failure streak is kept."""
+        with self.failure_locker:
+            self.batch_download_paused = True
+            self.pause_reason = reason
+
     def clear_pause(self):
         # Resume: drop the pause AND the streak, so the guard gets a full N
         # attempts again instead of re-tripping on the next single failure.
@@ -101,16 +118,43 @@ class AppState:
         reg = self.tasks_progress_rate
         if event.done:
             reg.pop(sn, None)
+            self._progress_base.pop(sn, None)
             return
         if sn not in reg:
             # Initial register (download() start). Mirror the original literal shape.
             reg[sn] = {'rate': event.rate if event.rate is not None else 0,
                        'filename': event.filename if event.filename is not None else '',
-                       'status': event.status if event.status is not None else ''}
+                       'status': event.status if event.status is not None else '',
+                       'eta': self._estimate_eta(sn, event.rate) if event.rate is not None else None}
             return
         if event.rate is not None:
             reg[sn]['rate'] = event.rate
+            reg[sn]['eta'] = self._estimate_eta(sn, event.rate)
         if event.status is not None:
             reg[sn]['status'] = event.status
         if event.filename is not None:
             reg[sn]['filename'] = event.filename
+
+    def _estimate_eta(self, sn, rate):
+        """Seconds left for ``sn``, from the average speed since its first sample.
+
+        None while there is nothing to go on: no progress yet, fewer than
+        ``ETA_MIN_SECONDS`` of data, or right after a retry sent the percentage
+        back down (the old speed no longer describes this attempt).
+        """
+        now = self._clock()
+        base = self._progress_base.get(sn)
+        if rate is None or rate <= 0:
+            self._progress_base.pop(sn, None)
+            return None
+        # a drop of more than one point is a restart, not chunk threads reporting
+        # slightly out of order
+        if base is None or rate < base[2] - 1.0:
+            self._progress_base[sn] = (now, rate, rate)
+            return None
+        t0, rate0, _ = base
+        self._progress_base[sn] = (t0, rate0, rate)
+        elapsed, gained = now - t0, rate - rate0
+        if elapsed < ETA_MIN_SECONDS or gained <= 0:
+            return None
+        return int(round((100 - rate) * elapsed / gained))

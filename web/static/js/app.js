@@ -70,9 +70,12 @@ function renderJson() {
 function renderGroupSummaries() {
 	const set = (id, text) => { const el = byId(id); if (el) el.textContent = text; };
 
-	set('sum_paths',
-		(dataArrays.bangumi_dir || 'data/bangumi')
-		+ '　・　暫存 ' + (dataArrays.temp_dir || 'data/temp'));
+	// _dir_missing: the stored dir is not reachable right now (drive offline, or
+	// not created yet) and downloads fall back to data/ until it is.
+	const missing = dataArrays._dir_missing || {};
+	const dirText = (key, fallback) => (dataArrays[key] || fallback)
+		+ (missing[key] ? '（目前找不到，暫存到 ' + fallback + '）' : '');
+	set('sum_paths', dirText('bangumi_dir', 'data/bangumi') + '　・　暫存 ' + dirText('temp_dir', 'data/temp'));
 
 	const nameBits = [];
 	if (dataArrays.add_bangumi_name_to_video_filename) nameBits.push('含番劇名');
@@ -172,11 +175,25 @@ async function postSnList() {
 			body: byId('sn_list').value,
 		});
 		if (!resp.ok) throw new Error('sn_list failed');
+		const result = await resp.json();
 		showUploadStatus(true);
 		await showSnList();
+		renderSnListWarnings(result.warnings);
 	} catch (e) {
 		showUploadStatus(false);
 	}
+}
+
+// The list is saved as typed; these are the lines the parser will skip or read
+// differently (typo'd mode, a URL instead of an sn, a duplicate). Empty = hide.
+function renderSnListWarnings(warnings) {
+	const box = byId('sn_list_warnings');
+	if (!box) return;
+	warnings = Array.isArray(warnings) ? warnings : [];
+	box.hidden = warnings.length === 0;
+	box.textContent = warnings.length === 0 ? '' :
+		'已儲存，但有 ' + warnings.length + ' 行不會照字面生效：\n'
+		+ warnings.map((w) => '第 ' + w.line + ' 行　' + w.text + '\n　→ ' + w.problem).join('\n');
 }
 
 async function showSnList() {
@@ -296,7 +313,7 @@ function createCard(sn, info, waiting) {
 		progress.appendChild(bar);
 		progress.appendChild(text);
 		body.appendChild(progress);
-		setProgress(bar, text, info.rate);
+		setProgress(bar, text, info.rate, info.eta);
 	}
 
 	card.appendChild(header);
@@ -319,10 +336,20 @@ function waitingStatus(info) {
 	return limit ? '等待中（併發上限 ' + limit + '）' : '等待中';
 }
 
-function setProgress(bar, text, rate) {
+// eta = estimated seconds left (server-side, from how fast the percentage moves);
+// null/undefined while there is not enough data, and not shown once finished.
+function setProgress(bar, text, rate, eta) {
 	const pct = Math.round(Number(rate) || 0);
 	bar.style.width = pct + '%';
-	text.textContent = pct + '%';
+	const left = (typeof eta === 'number' && eta > 0 && pct < 100) ? ' · 約剩 ' + formatDuration(eta) : '';
+	text.textContent = pct + '%' + left;
+}
+
+function formatDuration(seconds) {
+	const s = Math.max(0, Math.round(seconds));
+	if (s < 60) return s + ' 秒';
+	if (s < 3600) return Math.floor(s / 60) + ' 分 ' + (s % 60) + ' 秒';
+	return Math.floor(s / 3600) + ' 小時 ' + Math.floor((s % 3600) / 60) + ' 分';
 }
 
 // Poll payload is { active: {sn:{rate,filename,status}}, pending: {sn:{name,episode}} }.
@@ -353,7 +380,7 @@ function renderQueue(items) {
 
 	// path is part of the signature: re-adding an item keeps its id but can change
 	// where it lands, and a stale path on screen would be worse than a rebuild.
-	const signature = items.map((i) => i.id + '@' + (i.path || '')).join('|');
+	const signature = items.map((i) => i.id + '@' + (i.path || '') + (i.interrupted ? '!' : '')).join('|');
 	if (signature === queueSignature) return;
 	queueSignature = signature;
 
@@ -389,7 +416,9 @@ function renderQueue(items) {
 
 		const meta = document.createElement('span');
 		meta.className = 'queue-meta';
-		meta.textContent = 'sn ' + item.sn + ' · ' + item.added;
+		// interrupted = it had been started when the program stopped; it is staged
+		// again and needs another click, like everything else here
+		meta.textContent = 'sn ' + item.sn + ' · ' + item.added + (item.interrupted ? ' · 上次未完成' : '');
 
 		const acts = document.createElement('span');
 		acts.className = 'queue-row-actions';
@@ -407,7 +436,10 @@ async function startQueue(ids) {
 	try {
 		const r = await postJson('/queue/start', { ids: ids || [] });
 		renderQueue(r.items);
-		if (r.started) showToast('已開始下載 ' + r.started + ' 項。');
+		if (r.started || r.skipped) {
+			showToast((r.started ? '已開始下載 ' + r.started + ' 項。' : '')
+				+ (r.skipped ? r.skipped + ' 項還在下載中，留在佇列裡。' : ''));
+		}
 	} catch (e) {
 		showToast('開始下載失敗：' + e.message, 'error');
 	}
@@ -503,7 +535,7 @@ function renderWorkList(active, pending) {
 			} else {
 				byId('header' + item.sn).textContent = item.info.filename;
 				byId('status' + item.sn).textContent = item.info.status;
-				setProgress(byId('bar' + item.sn), byId('ptext' + item.sn), item.info.rate);
+				setProgress(byId('bar' + item.sn), byId('ptext' + item.sn), item.info.rate, item.info.eta);
 			}
 		} else {
 			card = createCard(item.sn, item.info, item.waiting);
@@ -710,6 +742,12 @@ function renderInventory() {
 
 	let totalEps = 0, totalOk = 0, totalMissing = 0, totalSuspect = 0, totalNone = 0, totalSkipped = 0;
 
+	// View filters. The totals above always describe the WHOLE database; the
+	// filters only decide which series are listed.
+	const query = (byId('invSearch').value || '').trim().toLowerCase();
+	const problemsOnly = byId('invProblemsOnly').checked;
+	let shown = 0;
+
 	inventoryData.forEach((series) => {
 		const c = series.counts;
 		totalEps += series.episodes.length;
@@ -718,6 +756,10 @@ function renderInventory() {
 		totalSuspect += c.suspect || 0;
 		totalNone += c.not_downloaded || 0;
 		totalSkipped += c.skipped || 0;
+
+		if (query && !String(series.anime_name).toLowerCase().includes(query)) return;
+		if (problemsOnly && (c.missing || 0) + (c.suspect || 0) === 0) return;
+		shown += 1;
 
 		const group = document.createElement('details');
 		group.className = 'inv-series';
@@ -771,9 +813,12 @@ function renderInventory() {
 		container.appendChild(group);
 	});
 
+	if (!shown) container.textContent = '沒有符合篩選條件的番劇。';
+
 	byId('inv_summary').textContent = '共 ' + totalEps + ' 集 · 完整 ' + totalOk
 		+ ' · 缺檔 ' + totalMissing + ' · 可疑 ' + totalSuspect + ' · 尚未下載 ' + totalNone
-		+ (totalSkipped ? ' · 已跳過 ' + totalSkipped : '');
+		+ (totalSkipped ? ' · 已跳過 ' + totalSkipped : '')
+		+ (shown !== inventoryData.length ? '　（顯示 ' + shown + ' / ' + inventoryData.length + ' 部）' : '');
 }
 
 async function doReset(sns) {
@@ -1143,6 +1188,31 @@ async function accountCheckNow() {
 	}
 }
 
+// Restore a backup zip (the other half of 備份資料). The server validates the
+// archive and keeps a copy of the current files before replacing anything.
+async function restoreBackup(file) {
+	if (!file) return;
+	if (!confirm('還原「' + file.name + '」？\n\n目前的設定、cookie、片單與下載紀錄會被備份裡的內容取代'
+		+ '（會先自動另存一份到 data 資料夾）。')) return;
+	try {
+		const resp = await fetch('/restore', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/zip' },
+			body: file,
+		});
+		const r = await resp.json().catch(() => ({}));
+		if (!resp.ok) throw new Error(r.error || ('HTTP ' + resp.status));
+		showToast('已還原 ' + r.restored.join('、') + '。原本的檔案存為 data/' + r.pre_restore
+			+ '。連線埠等設定需重新啟動才生效。');
+		await loadConfig();
+		await showSnList();
+		await showCookie();
+		await refreshAccountState();
+	} catch (e) {
+		showToast('還原失敗：' + e.message, 'error');
+	}
+}
+
 async function shutdownApp() {
 	if (!confirm('確定要停止整個 AniGamerDownloader 程式？\n進行中的下載會中斷，需重新執行 aniGamer.bat 才能再使用。')) return;
 	try {
@@ -1274,6 +1344,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
 	// inventory (Database) + batch pause (Monitor) actions
 	byId('invRefreshBtn').addEventListener('click', loadInventory);
+	byId('invSearch').addEventListener('input', renderInventory);
+	byId('invProblemsOnly').addEventListener('change', renderInventory);
 	byId('invVerifyBtn').addEventListener('click', () => doVerify());
 	byId('invPurgeBtn').addEventListener('click', (ev) => purgeMissing(ev.currentTarget));
 	byId('batchToggleBtn').addEventListener('click', toggleBatch);
@@ -1281,6 +1353,12 @@ document.addEventListener('DOMContentLoaded', () => {
 	byId('doctorBtn').addEventListener('click', runDoctor);
 	byId('accountCheckBtn').addEventListener('click', runAccountCheck);
 	byId('shutdownBtn').addEventListener('click', shutdownApp);
+	byId('restoreBtn').addEventListener('click', () => byId('restoreFile').click());
+	byId('restoreFile').addEventListener('change', async (ev) => {
+		const file = ev.target.files[0];
+		ev.target.value = '';   // so picking the same file again fires `change`
+		await restoreBackup(file);
+	});
 
 	// 使用說明 — a dialog off the top bar rather than its own tab
 	byId('helpBtn').addEventListener('click', () => byId('helpDialog').showModal());

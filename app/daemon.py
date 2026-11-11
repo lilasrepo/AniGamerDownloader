@@ -113,13 +113,26 @@ def _build_paths():
     )
 
 
+def _persist_ads_time(engine_settings):
+    # The engine's settings_writer. It hands over its whole settings dict after
+    # measuring the ad wait; persist ONLY the key it measured. Writing the dict
+    # back whole reverted whatever the operator had saved in the UI since this
+    # process read its settings (always, while the batch is paused) and stored a
+    # missing download dir as ''. A failed write must not abort the download.
+    key = 'mobile_ads_time' if engine_settings.get('use_mobile_api') else 'ads_time'
+    try:
+        Config.update_settings_keys({key: engine_settings[key]})
+    except Exception as e:
+        err_print(0, '設定', '廣告時間寫入設定檔失敗, 略過: ' + str(e), no_sn=True, status=1)
+
+
 def build_anime(sn):
     anime = {'anime': None, 'failed': True}
     try:
         ffmpeg = locate_ffmpeg()
         a = AnimeDownloader(sn, settings=settings, paths=_build_paths(), ffmpeg=ffmpeg,
                             cookies=cookies, on_progress=state.on_progress, logger=err_print,
-                            settings_writer=Config.write_settings)
+                            settings_writer=_persist_ads_time)
         anime['anime'] = a
         anime['failed'] = False
 
@@ -694,6 +707,9 @@ def check_tasks():
 
 def __download_only(sn, dl_resolution='', dl_save_dir='', realtime_show_file_size=False, classify=True):
     # download only, do not touch the database
+    # Returns True when the file was downloaded, False when it gave up after the
+    # retries, None for a permanent quality skip (not a failure). A parse failure
+    # leaves through sys.exit(1) as before.
     state.thread_limiter.acquire()
     err_counter = 0
 
@@ -724,7 +740,7 @@ def __download_only(sn, dl_resolution='', dl_save_dir='', realtime_show_file_siz
         state.thread_limiter.release()
         if int(sn) in state.tasks_progress_rate.keys():
             del state.tasks_progress_rate[int(sn)]
-        return
+        return None
 
     while anime.video_size < 5:
         if err_counter >= 3:
@@ -732,7 +748,7 @@ def __download_only(sn, dl_resolution='', dl_save_dir='', realtime_show_file_siz
             state.thread_limiter.release()
             if int(sn) in state.tasks_progress_rate.keys():
                 del state.tasks_progress_rate[int(sn)]
-            return
+            return False
         else:
             err_print(sn, '任務失敗', 'title=' + anime.get_title() + ' 10s後自動重啟,最多重試三次', status=1)
             err_counter = err_counter + 1
@@ -755,6 +771,7 @@ def __download_only(sn, dl_resolution='', dl_save_dir='', realtime_show_file_siz
 
     download_cd = threading.Thread(target=download_cd_counter)
     download_cd.start()
+    return True
 
 
 def __get_info_only(sn):
@@ -762,6 +779,7 @@ def __get_info_only(sn):
 
     anime = build_anime(sn)
     if anime['failed']:
+        state.thread_limiter.release()
         sys.exit(1)
     anime = anime['anime']
     anime.set_resolution(resolution)
@@ -820,6 +838,10 @@ def __cui(sn, cui_resolution, cui_download_mode, cui_thread_limit, ep_range,
     else:
         realtime_show_file_size = False
 
+    # Set by the single / latest modes, which download inline; the multi-episode
+    # modes hand each episode to its own thread and cannot report one outcome.
+    download_failed = False
+
     if cui_download_mode == 'single':
         if get_info:
             print('當前模式: 查詢本集資訊\n')
@@ -829,7 +851,7 @@ def __cui(sn, cui_resolution, cui_download_mode, cui_thread_limit, ep_range,
         if get_info:
             __get_info_only(sn)
         else:
-            __download_only(sn, cui_resolution, cui_save_dir, realtime_show_file_size=realtime_show_file_size, classify=classify)
+            download_failed = __download_only(sn, cui_resolution, cui_save_dir, realtime_show_file_size=realtime_show_file_size, classify=classify) is False
 
     elif cui_download_mode == 'latest' or cui_download_mode == 'largest-sn':
         if cui_download_mode == 'latest':
@@ -856,7 +878,7 @@ def __cui(sn, cui_resolution, cui_download_mode, cui_thread_limit, ep_range,
         if get_info:
             __get_info_only(bangumi_list[-1])
         else:
-            __download_only(bangumi_list[-1], cui_resolution, cui_save_dir, realtime_show_file_size=realtime_show_file_size, classify=classify)
+            download_failed = __download_only(bangumi_list[-1], cui_resolution, cui_save_dir, realtime_show_file_size=realtime_show_file_size, classify=classify) is False
 
     elif cui_download_mode == 'all':
         if get_info:
@@ -1022,7 +1044,10 @@ def __cui(sn, cui_resolution, cui_download_mode, cui_thread_limit, ep_range,
         os.popen(settings['user_command'])
         err_print(0, '任務完成', '已執行用戶命令', no_sn=True, status=2)
 
-    sys.exit(0)
+    # Non-zero when a single / latest download gave up: the web queue's failure
+    # guard reads this (core.queue_store.run_items), and a CLI caller gets a real
+    # exit status instead of an unconditional 0.
+    sys.exit(1 if download_failed else 0)
 
 
 def __kill_thread_when_ctrl_c():
@@ -1182,8 +1207,7 @@ def run_daemon():
     if settings['start_paused']:
         # Offline start: come up idle and make NO outbound request -- not to the
         # site, not to GitHub -- until the operator presses 繼續 or 立即檢查.
-        state.batch_download_paused = True
-        state.pause_reason = 'startup'
+        state.pause('startup')
         err_print(0, '啟動完成', '已進入待命狀態, 尚未連線. 請在儀表板按「繼續」或「立即檢查」開始更新',
                   no_sn=True, status=2)
 

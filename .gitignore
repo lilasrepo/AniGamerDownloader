@@ -164,3 +164,6 @@ CLAUDE.md
 # public, verified build path is scripts/build_desktop.bat + CI.
 shells/build_desktop.ps1
 .agy-bridge/
+
+# --my_anime export (the operator's own watch list)
+/my_anime.txt

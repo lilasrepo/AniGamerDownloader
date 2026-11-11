@@ -18,6 +18,7 @@ The ``__color_print`` indirection is replaced by the default logger from
 
 import os, json, re, sys, requests, time, random, codecs, chardet
 import socket
+import threading
 from urllib.parse import quote
 from urllib.parse import urlencode
 
@@ -61,10 +62,19 @@ def atomic_write_text(path, text):
     never half of each. Unlike ``core.queue_store`` this RAISES on failure: the
     caller is saving something the operator asked to keep.
     """
+    __atomic_write(path, 'w', text)
+
+
+def atomic_write_bytes(path, data):
+    """:func:`atomic_write_text` for raw bytes (restoring a backup's files as they were)."""
+    __atomic_write(path, 'wb', data)
+
+
+def __atomic_write(path, mode, content):
     tmp = path + '.tmp'
     try:
-        with open(tmp, 'w', encoding='utf-8') as f:
-            f.write(text)
+        with open(tmp, mode, **({} if 'b' in mode else {'encoding': 'utf-8'})) as f:
+            f.write(content)
         for attempt in range(5):
             try:
                 os.replace(tmp, path)
@@ -681,7 +691,9 @@ def read_settings(config=''):
         if not os.path.exists(web_dir):
             settings['use_dashboard'] = False
             __color_print(0, 'Web控制面板', '未發現控制面板所必須的 web 資料夾, 強制禁用控制面板!', no_sn=True, status=1)
-            write_settings(settings)
+            # only this one key: `settings` already carries the fallback dirs, and
+            # dumping it whole would store a missing download dir as ''
+            update_settings_keys({'use_dashboard': False})
 
     return settings
 
@@ -706,6 +718,43 @@ def check_encoding(file_path):
     with open(file_path, 'wb') as f2:
         f2.write(text.encode('utf-8'))
     __color_print(0, '檔案讀取', file_path + ' 轉碼成功', no_sn=True, status=2)
+
+
+def lint_sn_list(text):
+    """Lines of an sn_list that the parser will NOT take the way they look.
+
+    ``read_sn_list`` is deliberately forgiving: a line it cannot read is skipped
+    and an unknown mode quietly becomes the default. That is right for the daemon
+    and wrong for the person who just typed ``lastest``. This applies the same
+    rules to ``text`` without touching any file and reports what would be
+    ignored or reinterpreted. Returns ``[{'line', 'text', 'problem'}]`` (1-based
+    line numbers); an empty list means every line parses as written.
+    """
+    problems = []
+    first_seen = {}
+    for number, raw in enumerate(text.splitlines(), 1):
+        if raw.startswith('@'):
+            continue  # category line
+        body = re.sub(r' +', ' ', re.sub(r'#.*', '', raw).strip())
+        if not body:
+            continue  # blank or comment-only
+        parts = body.split(' ')
+
+        def flag(problem):
+            problems.append({'line': number, 'text': raw.strip(), 'problem': problem})
+
+        if not re.match(r'^\d+$', parts[0]):
+            flag('開頭不是 sn 數字, 這一行會被忽略')
+            continue
+        if len(parts) > 1 and not parts[1].startswith('<') \
+                and not re.match(r'^(all|latest|largest-sn)$', parts[1]):
+            flag('看不懂的模式「' + parts[1] + '」, 會改用預設下載模式')
+        sn = int(parts[0])
+        if sn in first_seen:
+            flag('sn 與第 ' + str(first_seen[sn]) + ' 行重複, 以這一行為準')
+        else:
+            first_seen[sn] = number
+    return problems
 
 
 def read_sn_list():
@@ -783,9 +832,12 @@ def read_latest_version_on_github():
 
 def __remove_superfluous_logs(max_num):
     if os.path.exists(logs_dir):
-        # isfile filter: data/logs/ also holds the diag/ subdirectory of raw-response dumps
+        # Only the daily download logs (YYYY-MM-DD.log) are rotated. data/logs/ also
+        # holds web.log*, desktop-child.log and the diag/ directory; counting those
+        # toward the quota meant "keep 7" kept fewer than 7 days.
         logs_list = [x for x in os.listdir(logs_dir)
-                     if 'web' not in x and os.path.isfile(os.path.join(logs_dir, x))]
+                     if re.match(r'^\d{4}-\d{2}-\d{2}\.log$', x)
+                     and os.path.isfile(os.path.join(logs_dir, x))]
         if len(logs_list) > max_num:
             logs_list.sort()
             logs_need_remove = logs_list[0:len(logs_list) - max_num]
@@ -795,24 +847,97 @@ def __remove_superfluous_logs(max_num):
                 __color_print(0, '刪除過期日誌: ' + log, no_sn=True, display=False)
 
 
+# Serialises every config.json writer in this process. Re-entrant because
+# read_settings can itself write (update_settings_keys) while a writer holds it.
+# The window it closes: atomic_write_text's retry sleeps, and under gevent that
+# yields to another writer using the same config.json.tmp name. It does NOT cover
+# a second process (cli.py one-shots are not single-instance locked).
+_settings_lock = threading.RLock()
+
+# the two user-configurable dirs and the data/ subfolder each falls back to
+_DIR_DEFAULTS = (('bangumi_dir', 'bangumi'), ('temp_dir', 'temp'))
+
+
+def update_settings_keys(changes):
+    """Persist ONLY ``changes`` (top-level keys); everything else stays as it is on disk.
+
+    The alternative -- dumping a whole settings dict (:func:`write_settings`) --
+    writes back whatever that dict happens to hold: a snapshot older than the
+    operator's last save, or the ``data/bangumi`` fallback that ``read_settings``
+    substitutes for a download dir whose drive is offline (stored as '', so the
+    real path was lost). Prefer this for any single-purpose write.
+    """
+    with _settings_lock:
+        current = __read_settings_file()
+        current.update(changes)
+        atomic_write_text(config_path, json.dumps(current, ensure_ascii=False, indent=4))
+
+
+def read_raw_dirs():
+    """``bangumi_dir`` / ``temp_dir`` exactly as stored ('' = not customised).
+
+    ``read_settings`` returns the EFFECTIVE dirs (fallback applied), which is what
+    the downloader needs. An editor needs what the operator typed, even while the
+    drive is offline -- otherwise saving the form stores the fallback.
+    """
+    with _settings_lock:
+        raw = __read_settings_file()
+    return {key: raw.get(key) or '' for key, _ in _DIR_DEFAULTS}
+
+
+def __dir_to_store(typed, default):
+    # What to persist for a dir the operator typed: an existing dir is made
+    # absolute; one that does not exist (yet, or right now) is kept AS TYPED --
+    # read_settings warns loudly and falls back at run time; the default location
+    # is stored as '' ("not customised"), as it always was.
+    value = str(typed or '').strip()
+    if value and os.path.exists(value):
+        value = os.path.abspath(value)
+    if value and os.path.normcase(os.path.abspath(value)) == os.path.normcase(os.path.abspath(default)):
+        value = ''
+    return value
+
+
+def save_web_settings(form):
+    """Save the settings page: ``form`` is ``{key: value}`` for the keys it edits.
+
+    Read-modify-write on the raw file, so keys the page does not show and dirs
+    that are merely offline are left alone. Values go through ``read_settings``
+    first -- it normalises them, and raises on junk before anything is written.
+    """
+    with _settings_lock:
+        merged = dict(__read_settings_file())
+        merged.update(form)
+        normalised = read_settings(dict(merged))
+        changes = {key: normalised[key] for key in form if key in normalised}
+        for key, subdir in _DIR_DEFAULTS:
+            if key in form:
+                changes[key] = __dir_to_store(form[key], os.path.join(data_dir, subdir))
+        update_settings_keys(changes)
+
+
 def write_settings(web_config):
-    # Normalize a COPY: read_settings mutates its argument and the keys deleted
-    # below must not vanish from the caller's dict -- the engine passes the
-    # daemon's live settings here, and losing working_dir broke later builds.
-    web_config = read_settings(dict(web_config))
+    # Whole-dict save. Kept for the engine's default settings_writer and for
+    # callers that really own the whole dict; the daemon and the web layer use
+    # update_settings_keys / save_web_settings instead (see their docstrings).
+    with _settings_lock:
+        # Normalize a COPY: read_settings mutates its argument and the keys deleted
+        # below must not vanish from the caller's dict -- the engine passes the
+        # daemon's live settings here, and losing working_dir broke later builds.
+        web_config = read_settings(dict(web_config))
 
-    # restore the config
-    a = os.path.join(data_dir, 'bangumi')  # default anime directory
-    b = os.path.join(data_dir, 'temp')  # default temp directory
-    if os.path.normcase(web_config['bangumi_dir']) == os.path.normcase(a):
-        web_config["bangumi_dir"] = ''
-    if os.path.normcase(web_config['temp_dir']) == os.path.normcase(b):
-        web_config['temp_dir'] = ''
-    del web_config['working_dir']
-    del web_config['AniGamerDownloader_version']
+        # restore the config
+        a = os.path.join(data_dir, 'bangumi')  # default anime directory
+        b = os.path.join(data_dir, 'temp')  # default temp directory
+        if os.path.normcase(web_config['bangumi_dir']) == os.path.normcase(a):
+            web_config["bangumi_dir"] = ''
+        if os.path.normcase(web_config['temp_dir']) == os.path.normcase(b):
+            web_config['temp_dir'] = ''
+        del web_config['working_dir']
+        del web_config['AniGamerDownloader_version']
 
-    # write the config to disk
-    atomic_write_text(config_path, json.dumps(web_config, ensure_ascii=False, indent=4))
+        # write the config to disk
+        atomic_write_text(config_path, json.dumps(web_config, ensure_ascii=False, indent=4))
 
 
 def write_sn_list(sn_list_content):

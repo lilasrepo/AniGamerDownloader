@@ -131,12 +131,17 @@ class RemoveTakeClear(QueueTestCase):
         for arg in (None, []):
             with self.subTest(arg=arg):
                 self.q.add([{'kind': 'db', 'sn': n} for n in (1, 2, 3)])
-                self.assertEqual(len(self.q.take(arg)), 3)
+                taken = self.q.take(arg)
+                self.assertEqual(len(taken), 3)
                 self.assertEqual(self.q.list(), [])
+                for item in taken:              # let them finish, or their ids
+                    self.q.finish(item['id'])   # would still be running next round
 
-    def test_take_is_persisted(self):
+    def test_take_keeps_the_started_item_on_disk(self):
+        # a started item must survive a crash, so it stays in the file, flagged
         self.q.take(['db:1'])
-        self.assertEqual([i['id'] for i in self.read_file()], ['db:2', 'db:3'])
+        self.assertEqual([(i['id'], bool(i.get('started'))) for i in self.read_file()],
+                         [('db:2', False), ('db:3', False), ('db:1', True)])
 
     def test_clear_returns_count(self):
         self.assertEqual(self.q.clear(), 3)
@@ -198,6 +203,87 @@ class Persistence(QueueTestCase):
             self.assertEqual(q.add([{'kind': 'db', 'sn': 1}]), (1, 0))
             self.assertEqual([i['id'] for i in q.list()], ['db:1'])  # still held in memory
         self.assertEqual(len(LOG.with_status(1)), 1)
+
+
+class StartedItems(QueueTestCase):
+    """take() marks items started instead of deleting them, so a shutdown or crash
+    mid-run does not lose the ones that never got to run."""
+
+    def setUp(self):
+        super().setUp()
+        self.q = QueueStore()
+        self.q.add([{'kind': 'db', 'sn': n, 'title': 'old'} for n in (1, 2, 3)])
+
+    def ids(self, store=None):
+        return [i['id'] for i in (store or self.q).list()]
+
+    def test_started_items_are_hidden_from_list_remove_and_clear(self):
+        self.q.take(['db:1'])
+        self.assertEqual(self.ids(), ['db:2', 'db:3'])
+        self.assertEqual(self.q.running_ids(), ['db:1'])
+        self.assertEqual(self.q.remove(['db:1']), 0)
+        self.assertEqual(self.q.clear(), 2)          # only the two staged ones
+        self.assertEqual(self.q.running_ids(), ['db:1'])
+
+    def test_finish_removes_the_started_item_for_good(self):
+        self.q.take(['db:1'])
+        self.q.finish('db:1')
+        self.assertEqual(self.q.running_ids(), [])
+        self.assertEqual([i['id'] for i in self.read_file()], ['db:2', 'db:3'])
+        self.assertEqual(self.ids(QueueStore()), ['db:2', 'db:3'])
+
+    def test_restart_puts_unfinished_items_back_as_staged(self):
+        self.q.take(['db:1', 'db:2'])
+        self.q.finish('db:1')                        # db:2 never finished
+        LOG.clear()
+        reborn = QueueStore()
+        items = reborn.list()
+        self.assertEqual([(i['id'], bool(i.get('interrupted'))) for i in items],
+                         [('db:2', True), ('db:3', False)])
+        self.assertEqual(reborn.running_ids(), [])   # nothing restarts by itself
+        self.assertEqual(len(LOG.calls), 1)          # one line saying what happened
+
+    def test_loading_does_not_rewrite_the_file(self):
+        self.q.take(['db:1'])
+        before = self.read_file()
+        QueueStore().list()
+        self.assertEqual(self.read_file(), before)
+
+    def test_at_most_one_started_entry_per_id(self):
+        self.q.take(['db:1'])
+        self.assertEqual(self.q.add([{'kind': 'db', 'sn': 1, 'title': 'again'}]), (1, 0))
+        self.assertEqual(self.q.take(['db:1']), [])  # its twin is still running
+        self.assertEqual(self.ids(), ['db:2', 'db:3', 'db:1'])
+        self.q.finish('db:1')
+        self.assertEqual([i['title'] for i in self.q.take(['db:1'])], ['again'])
+
+    def test_unstart_returns_items_to_the_front_of_the_queue(self):
+        taken = self.q.take()
+        self.q.add([{'kind': 'db', 'sn': 9}])
+        self.q.unstart(taken[1:])                    # db:2, db:3 never ran
+        self.assertEqual(self.ids(), ['db:2', 'db:3', 'db:9'])
+        self.assertEqual(self.q.running_ids(), ['db:1'])
+        self.assertEqual(self.ids(QueueStore()), ['db:1', 'db:2', 'db:3', 'db:9'])
+
+    def test_unstart_never_overwrites_an_entry_readded_meanwhile(self):
+        taken = self.q.take(['db:1'])
+        self.q.add([{'kind': 'db', 'sn': 1, 'title': 'new'}])
+        self.q.unstart(taken)
+        self.assertEqual([(i['id'], i['title']) for i in self.q.list() if i['sn'] == 1],
+                         [('db:1', 'new')])
+        self.assertEqual(self.q.running_ids(), [])
+
+    def test_restart_drops_a_started_item_that_has_a_staged_twin(self):
+        self.q.take(['db:1'])
+        self.q.add([{'kind': 'db', 'sn': 1, 'title': 'new'}])
+        reborn = QueueStore()
+        self.assertEqual([(i['id'], i['title']) for i in reborn.list() if i['sn'] == 1],
+                         [('db:1', 'new')])
+
+    def test_finish_and_unstart_of_unknown_ids_are_harmless(self):
+        self.q.finish('db:999')
+        self.q.unstart([{'id': 'db:999'}, {}])
+        self.assertEqual(self.ids(), ['db:1', 'db:2', 'db:3'])
 
 
 class Concurrency(QueueTestCase):
@@ -281,6 +367,44 @@ class RunItems(unittest.TestCase):
         self.run_with({1: F, 2: N, 3: F}, limit=2)               # neutral did not reset the streak
         self.assertEqual(self.ran, [1, 2, 3])
         self.assertEqual([i['sn'] for i in self.requeued], [4])
+
+    def test_on_done_fires_for_every_item_that_ran_whatever_happened(self):
+        done = []
+        behaviour = {1: SystemExit(0), 2: RuntimeError('boom'), 3: queue_store.OUTCOME_FAILED}
+
+        def run_one(item):
+            result = behaviour.get(item['sn'], queue_store.OUTCOME_OK)
+            if isinstance(result, BaseException):
+                raise result
+            return result
+        queue_store.run_items(self.items, run_one, self.pending, on_done=lambda i: done.append(i['sn']))
+        self.assertEqual(done, [1, 2, 3, 4])
+
+    def test_items_the_guard_requeues_are_not_reported_done(self):
+        done = []
+        F = queue_store.OUTCOME_FAILED
+        queue_store.run_items(self.items, lambda item: F, self.pending, failure_limit=2,
+                              requeue=self.requeued.extend, on_done=lambda i: done.append(i['sn']))
+        self.assertEqual(done, [1, 2])
+        self.assertEqual([i['sn'] for i in self.requeued], [3, 4])
+
+    def test_a_crash_of_the_loop_itself_hands_back_the_unrun_items(self):
+        # KeyboardInterrupt stands in for anything the per-item handlers do not catch
+        def run_one(item):
+            if item['sn'] == 2:
+                raise KeyboardInterrupt()
+            return queue_store.OUTCOME_OK
+        with self.assertRaises(KeyboardInterrupt):
+            queue_store.run_items(self.items, run_one, self.pending, requeue=self.requeued.extend)
+        self.assertEqual([i['sn'] for i in self.requeued], [3, 4])
+        self.assertEqual(self.pending, {})
+
+    def test_an_item_with_a_bad_sn_does_not_stop_the_batch(self):
+        self.items[1] = {'id': 'db:x', 'kind': 'db', 'sn': None}
+        ran = []
+        queue_store.run_items(self.items, lambda item: ran.append(item['sn']) or queue_store.OUTCOME_OK,
+                              self.pending)
+        self.assertEqual(ran, [1, None, 3, 4])
 
     def test_limit_zero_disables_the_guard(self):
         F = queue_store.OUTCOME_FAILED

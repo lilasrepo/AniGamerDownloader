@@ -48,6 +48,7 @@ from gevent.pywsgi import WSGIServer
 
 from core import config as Config
 from core import queue_store
+from core import backup as backup_archive
 from core.logging import err_print
 from app import daemon
 from app.daemon import __cui as cui
@@ -139,16 +140,25 @@ def config():
     for id in id_list:
         web_settings[id] = settings[id]  # only return the config the web needs
 
+    # The two dir fields show what is STORED, not the effective value: while the
+    # drive is offline read_settings substitutes data/bangumi, and a form loaded
+    # with that would save it over the real path. `_dir_missing` lets the page
+    # say so (the underscore keeps it out of id_list handling; it is not saved).
+    raw_dirs = Config.read_raw_dirs()
+    web_settings.update({k: v for k, v in raw_dirs.items() if k in web_settings})
+    web_settings['_dir_missing'] = {k: bool(v) and not os.path.exists(v) for k, v in raw_dirs.items()}
     return jsonify(web_settings)
 
 
 @app.route('/uploadConfig', methods=['POST'])
 def recv_config():
     data = json.loads(request.get_data(as_text=True))
-    new_settings = Config.read_settings()
-    for id in id_list:
-        new_settings[id] = data[id]  # update config
-    Config.write_settings(new_settings)  # save config
+    Config.save_web_settings({id: data[id] for id in id_list})
+    # Apply at once. The daemon only re-reads settings inside a non-paused batch
+    # cycle, so while paused (the default at startup) queue downloads kept using
+    # the settings from process start -- e.g. the old download dir.
+    daemon.settings = Config.read_settings()
+    daemon.danmu = daemon.settings['danmu']
     err_print(0, 'Dashboard', '通過 Web 控制臺更新了 config.json', no_sn=True, status=2)
     return '{"status":"200"}'
 
@@ -285,7 +295,9 @@ def set_sn_list():
     data = request.get_data(as_text=True)
     Config.write_sn_list(data)
     err_print(0, 'Dashboard', '通過 Web 控制臺更新了 sn_list', no_sn=True, status=2)
-    return '{"status":"200"}'
+    # Saved as typed either way; `warnings` lists the lines the parser will skip
+    # or reinterpret (typo'd mode, a URL instead of an sn, a duplicate).
+    return jsonify({'status': '200', 'warnings': Config.lint_sn_list(data)})
 
 
 # ============================================================================
@@ -491,20 +503,18 @@ def _dispatch_queue_items(items):
             return queue_store.OUTCOME_NEUTRAL
         return redownload(sn)
 
-    def requeue(rest):
-        # put the never-run items back as staged -- but never overwrite an entry
-        # the operator re-added meanwhile (add() replaces on the same kind:sn)
-        staged = {i['id'] for i in queue_store.store.list()}
-        queue_store.store.add([i for i in rest if i.get('id') not in staged])
-
     try:
         limit = int(daemon.settings.get('auto_pause_after_failures') or 0)
     except (TypeError, ValueError):
         limit = 0
 
     def run():
+        # The store still holds every one of these as STARTED (see QueueStore.take):
+        # on_done forgets each as it ends, and whatever never ran goes back to
+        # being staged -- so a shutdown or crash mid-run loses nothing.
         queue_store.run_items(items, run_one, state.pending_tasks,
-                              failure_limit=limit, requeue=requeue)
+                              failure_limit=limit, requeue=queue_store.store.unstart,
+                              on_done=lambda item: queue_store.store.finish(item.get('id')))
 
     threading.Thread(target=run, daemon=True).start()
 
@@ -555,14 +565,30 @@ def queue_remove():
 def queue_start():
     # body: {ids: [...]}; an empty/absent list starts the whole queue.
     data = json.loads(request.get_data(as_text=True))
-    items = queue_store.store.take(data.get('ids') or None)
+    wanted = data.get('ids') or None
+    items = queue_store.store.take(wanted)
+    # `skipped` = asked for but left staged because the same item is still running
+    # from an earlier 開始 (the store allows one started entry per id).
+    running = set(queue_store.store.running_ids())
+    left = queue_store.store.list()
+    skipped = len([i for i in left if i['id'] in running and (wanted is None or i['id'] in wanted)])
     if not items:
-        return jsonify({'status': 200, 'started': 0, 'items': queue_store.store.list()})
+        return jsonify({'status': 200, 'started': 0, 'skipped': skipped, 'items': left})
 
-    _dispatch_queue_items(items)
+    try:
+        _dispatch_queue_items(items)
+    except Exception:
+        # nothing got dispatched: do not leave these hidden as "started"
+        for item in items:
+            try:
+                state.pending_tasks.pop(int(item.get('sn')), None)
+            except (TypeError, ValueError):
+                pass
+        queue_store.store.unstart(items)
+        raise
     err_print(0, 'Dashboard', '開始下載佇列中的 ' + str(len(items)) + ' 項',
               no_sn=True, status=2)
-    return jsonify({'status': 200, 'started': len(items),
+    return jsonify({'status': 200, 'started': len(items), 'skipped': skipped,
                     'items': queue_store.store.list()})
 
 
@@ -589,8 +615,7 @@ def batch_status():
 
 @app.route('/batch/pause', methods=['POST'])
 def batch_pause():
-    state.batch_download_paused = True
-    state.pause_reason = 'user'
+    state.pause('user')
     err_print(0, 'Dashboard', '透過 Web 暫停了批次下載', no_sn=True, status=2)
     return jsonify({'status': 200, 'paused': True})
 
@@ -726,6 +751,16 @@ def backup():
     # into an in-memory zip. INCLUDES cookie.txt (an account secret) — the 設定
     # tab warns about it. aniGamer.db is captured via sqlite serialize() so an
     # in-flight daemon write can't hand back a torn copy.
+    buf = _backup_zip()
+    ts = datetime.now().strftime('%Y%m%d-%H%M%S')
+    err_print(0, 'Dashboard', '透過 Web 匯出備份 zip', no_sn=True, status=2)
+    return send_file(buf, mimetype='application/zip', as_attachment=True,
+                     download_name='AniGamerDownloader-backup-' + ts + '.zip')
+
+
+def _backup_zip():
+    # The four state files as an in-memory zip (shared by /backup and the
+    # pre-restore safety copy).
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
         for path, arcname in ((Config.config_path, 'config.json'),
@@ -743,10 +778,54 @@ def backup():
             except Exception as e:
                 err_print(0, '備份', 'aniGamer.db 快照失敗: ' + str(e), no_sn=True, status=1)
     buf.seek(0)
-    ts = datetime.now().strftime('%Y%m%d-%H%M%S')
-    err_print(0, 'Dashboard', '透過 Web 匯出備份 zip', no_sn=True, status=2)
-    return send_file(buf, mimetype='application/zip', as_attachment=True,
-                     download_name='AniGamerDownloader-backup-' + ts + '.zip')
+    return buf
+
+
+@app.route('/restore', methods=['POST'])
+def restore():
+    # The other half of /backup: replace config / cookie / sn_list / db with the
+    # ones in an uploaded backup zip (request body = the zip). Validation lives in
+    # core/backup.py and rejects the whole upload if any member is not what its
+    # name says. Refused while anything is downloading or the batch is running --
+    # the db must not be swapped under a writer. The current files are saved to
+    # data/pre-restore.bak-<ts>.zip first, so a wrong restore can be undone.
+    if state.tasks_progress_rate or state.pending_tasks or queue_store.store.running_ids():
+        return jsonify({'status': 409, 'error': '有下載正在進行或等待中，請等它們結束再還原。'}), 409
+    if state.daemon_running and not state.batch_download_paused:
+        return jsonify({'status': 409, 'error': '請先在儀表板暫停自動批次，再還原。'}), 409
+    if (request.content_length or 0) > backup_archive.MAX_ARCHIVE_BYTES:
+        return jsonify({'status': 413, 'error': '檔案太大，不像是本程式的備份。'}), 413
+    try:
+        files = backup_archive.read_archive(request.get_data())
+    except backup_archive.RestoreError as e:
+        return jsonify({'status': 400, 'error': str(e)}), 400
+
+    pre_name = 'pre-restore.bak-' + datetime.now().strftime('%Y%m%d-%H%M%S') + '.zip'
+    with open(os.path.join(Config.data_dir, pre_name), 'wb') as f:
+        f.write(_backup_zip().getvalue())
+
+    targets = {'aniGamer.db': daemon.db_path, 'config.json': Config.config_path,
+               'sn_list.txt': Config.sn_list_path, 'cookie.txt': Config.cookie_path}
+    restored = []
+    try:
+        for name in ('aniGamer.db', 'config.json', 'sn_list.txt', 'cookie.txt'):  # db first: likeliest to be locked
+            if name in files:
+                Config.atomic_write_bytes(targets[name], files[name])
+                restored.append(name)
+    except OSError as e:
+        err_print(0, 'Dashboard', '還原備份中斷: ' + str(e), no_sn=True, status=1)
+        return jsonify({'status': 500, 'restored': restored, 'pre_restore': pre_name,
+                        'error': '寫入失敗：' + str(e) + '。已還原：' + ('、'.join(restored) or '無')
+                                 + '；還原前的檔案在 data/' + pre_name}), 500
+
+    # drop what this process still holds from the old files
+    cookies.cookie = None
+    daemon.settings = Config.read_settings()
+    daemon.danmu = daemon.settings['danmu']
+    daemon.sn_dict = Config.read_sn_list()
+    err_print(0, 'Dashboard', '透過 Web 還原備份: ' + ', '.join(restored)
+              + ' (還原前的檔案存為 ' + pre_name + ')', no_sn=True, status=2)
+    return jsonify({'status': 200, 'restored': restored, 'pre_restore': pre_name})
 
 
 def _delayed_shutdown():

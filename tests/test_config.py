@@ -251,6 +251,17 @@ class OldLogRotation(ConfigSandbox):
         self.assertEqual(sorted(os.listdir(self.logs_dir)),
                          sorted(days[3:] + ['web_2026-10-01.log', 'diag']))
 
+    def test_other_files_in_logs_dir_neither_count_nor_get_deleted(self):
+        # desktop-child.log and friends used to eat into the quota: with 3 of them
+        # present, "keep 7" kept only 4 days of real logs.
+        others = ['desktop-child.log', '_srv_test.err', '_srv_test.out']
+        days = ['2026-10-%02d.log' % d for d in range(1, 9)]    # 8 daily logs
+        os.makedirs(self.logs_dir)
+        for name in days + others:
+            open(os.path.join(self.logs_dir, name), 'w').close()
+        config.read_settings(dict(self.defaults(), save_logs=True, quantity_of_logs=7))
+        self.assertEqual(sorted(os.listdir(self.logs_dir)), sorted(days[1:] + others))
+
 
 # ---------------------------------------------------------------------------
 class UpgradeOldConfig(ConfigSandbox):
@@ -427,6 +438,114 @@ class WriteSettings(ConfigSandbox):
 
 
 # ---------------------------------------------------------------------------
+class PartialWrites(ConfigSandbox):
+    """update_settings_keys / save_web_settings / read_raw_dirs.
+
+    The bug they exist for: ``read_settings`` swaps a configured-but-missing
+    download dir (the F: drive is offline) for the ``data/bangumi`` fallback, and
+    every whole-dict save then stored that fallback as '' -- the real path was
+    gone for good. These write only the keys they are given, from the raw file.
+    """
+
+    OFFLINE = 'Q:\\no-such-drive\\capture'      # configured, but not there right now
+
+    def setUp(self):
+        super().setUp()
+        self.write_config(dict(self.defaults(), bangumi_dir=self.OFFLINE, temp_dir=self.OFFLINE,
+                               check_frequency=5, user_command='keep me'))
+
+    def form(self, **changes):
+        """What the settings page posts: the values it loaded, plus the edits."""
+        loaded = dict(config.read_settings())
+        loaded.update(config.read_raw_dirs())
+        loaded.update(changes)
+        keys = ('bangumi_dir', 'temp_dir', 'check_frequency', 'download_resolution',
+                'quantity_of_logs', 'multi-thread', 'ua')
+        return {k: loaded[k] for k in keys}
+
+    # -- update_settings_keys --
+    def test_update_keys_touches_only_those_keys(self):
+        config.update_settings_keys({'ads_time': 31})
+        on_disk = self.read_config_file()
+        self.assertEqual(on_disk['ads_time'], 31)
+        self.assertEqual(on_disk['bangumi_dir'], self.OFFLINE)   # not the fallback, not ''
+        self.assertEqual(on_disk['user_command'], 'keep me')
+        self.assertNotIn('working_dir', on_disk)
+
+    def test_update_keys_does_not_resurrect_a_stale_snapshot(self):
+        stale = config.read_settings()                 # e.g. the daemon's copy from startup
+        config.update_settings_keys({'check_frequency': 30})      # the operator saves in the UI
+        config.update_settings_keys({'ads_time': stale['ads_time'] + 1})   # the engine writes later
+        self.assertEqual(self.read_config_file()['check_frequency'], 30)
+
+    # -- read_raw_dirs --
+    def test_raw_dirs_are_what_the_file_says_not_the_fallback(self):
+        self.assertEqual(config.read_raw_dirs(), {'bangumi_dir': self.OFFLINE, 'temp_dir': self.OFFLINE})
+        self.assertNotEqual(config.read_settings()['bangumi_dir'], self.OFFLINE)   # effective = fallback
+
+    def test_raw_dirs_are_empty_when_not_customised(self):
+        self.write_config(dict(self.defaults(), bangumi_dir='', temp_dir=''))
+        self.assertEqual(config.read_raw_dirs(), {'bangumi_dir': '', 'temp_dir': ''})
+
+    # -- save_web_settings --
+    def test_offline_dir_survives_saving_something_else(self):
+        config.save_web_settings(self.form(check_frequency=9))
+        on_disk = self.read_config_file()
+        self.assertEqual(on_disk['check_frequency'], 9)
+        self.assertEqual((on_disk['bangumi_dir'], on_disk['temp_dir']), (self.OFFLINE, self.OFFLINE))
+
+    def test_typed_path_that_does_not_exist_yet_is_kept_as_typed(self):
+        config.save_web_settings(self.form(bangumi_dir='Q:\\later\\anime'))
+        self.assertEqual(self.read_config_file()['bangumi_dir'], 'Q:\\later\\anime')
+
+    def test_typed_default_path_is_stored_as_empty(self):
+        default = os.path.join(self.data_dir, 'bangumi')
+        config.save_web_settings(self.form(bangumi_dir=default))
+        on_disk = self.read_config_file()
+        self.assertEqual(on_disk['bangumi_dir'], '')
+        self.assertEqual(on_disk['temp_dir'], self.OFFLINE)       # the other one is untouched
+
+    def test_cleared_field_is_stored_as_empty(self):
+        config.save_web_settings(self.form(bangumi_dir=''))
+        self.assertEqual(self.read_config_file()['bangumi_dir'], '')
+
+    def test_existing_dir_is_stored_absolute(self):
+        target = os.path.join(make_tmpdir(self), 'capture')
+        os.makedirs(target)
+        config.save_web_settings(self.form(bangumi_dir=target + os.sep))
+        self.assertEqual(self.read_config_file()['bangumi_dir'], target)
+
+    def test_values_are_normalised_like_read_settings_does(self):
+        config.save_web_settings(self.form(**{'check_frequency': '12', 'download_resolution': 720,
+                                              'multi-thread': 99}))
+        on_disk = self.read_config_file()
+        self.assertEqual(on_disk['check_frequency'], 12)          # numeric string coerced
+        self.assertEqual(on_disk['download_resolution'], '720')   # resolution is a string
+        self.assertEqual(on_disk['multi-thread'], 5)              # capped
+
+    def test_keys_outside_the_form_are_left_alone(self):
+        config.save_web_settings(self.form(check_frequency=9))
+        on_disk = self.read_config_file()
+        self.assertEqual(on_disk['user_command'], 'keep me')
+        self.assertNotIn('working_dir', on_disk)
+        self.assertNotIn('AniGamerDownloader_version', on_disk)
+
+    def test_junk_value_raises_and_writes_nothing(self):
+        before = self.read_config_file()
+        with self.assertRaises((TypeError, ValueError)):
+            config.save_web_settings(self.form(quantity_of_logs='many'))
+        self.assertEqual(self.read_config_file(), before)
+
+    # -- the read_settings self-repair path must not blank the dirs either --
+    def test_missing_web_dir_only_flips_use_dashboard(self):
+        os.rmdir(self.web_dir)
+        config.read_settings()
+        on_disk = self.read_config_file()
+        self.assertFalse(on_disk['use_dashboard'])
+        self.assertEqual(on_disk['bangumi_dir'], self.OFFLINE)
+
+
+# ---------------------------------------------------------------------------
 class DelBom(ConfigSandbox):
     def test_strips_bom(self):
         p = os.path.join(self.data_dir, 'x.txt')
@@ -575,6 +694,58 @@ class SnList(ConfigSandbox):
     def test_bare_hash_comment(self):
         self.assertEqual(self.parse('11111 latest #\n'),
                          {11111: {'mode': 'latest', 'tag': '', 'rename': ''}})
+
+    # -- lint_sn_list must agree with what the parser above actually does --
+    def test_lint_flags_exactly_the_lines_the_parser_drops(self):
+        text = '11111 all\nhello\n22222\tall\n33333\n'
+        self.assertEqual(sorted(self.parse(text).keys()), [11111, 33333])
+        self.assertEqual([p['line'] for p in config.lint_sn_list(text)], [2, 3])
+
+    def test_lint_flags_a_mode_the_parser_replaces_with_the_default(self):
+        # default_download_mode is 'all' in this sandbox
+        self.assertEqual(self.parse('11111 lastest\n')[11111]['mode'], 'all')
+        self.assertEqual([p['line'] for p in config.lint_sn_list('11111 lastest\n')], [1])
+
+
+class LintSnList(unittest.TestCase):
+    """lint_sn_list flags lines the parser will not take the way they look.
+
+    Pure (text in, list out); the expectations are worked by hand from the format
+    in docs/SETUP_GUIDE.md. SnList above cross-checks two of them against the parser.
+    """
+
+    def lines(self, text):
+        return [(p['line'], p['text']) for p in config.lint_sn_list(text)]
+
+    def test_well_formed_list_has_no_findings(self):
+        text = ('# 我的片單\n'
+                '@2026 秋番\n'
+                '11111\n'
+                '22222 all\n'
+                '33333 latest <自訂名稱> # 註解\n'
+                '44444 <只有改名>\n'
+                '@\n'
+                '55555 largest-sn\n'
+                '\n')
+        self.assertEqual(config.lint_sn_list(text), [])
+
+    def test_unknown_mode_is_flagged_with_its_line_number(self):
+        found = config.lint_sn_list('11111 all\n22222 lastest\n33333 ALL\n')
+        self.assertEqual([p['line'] for p in found], [2, 3])
+        self.assertIn('lastest', found[0]['problem'])
+
+    def test_line_that_is_not_an_sn_is_flagged(self):
+        # a URL, a tab instead of a space, and a stray word: all silently ignored by the parser
+        text = 'https://ani.gamer.com.tw/animeVideo.php?sn=11111\n22222\tall\nhello\n33333 all\n'
+        self.assertEqual([p['line'] for p in config.lint_sn_list(text)], [1, 2, 3])
+
+    def test_duplicate_sn_is_flagged_on_the_later_line(self):
+        found = config.lint_sn_list('11111 all\n22222\n11111 latest\n')
+        self.assertEqual([p['line'] for p in found], [3])
+        self.assertIn('1', found[0]['problem'])   # names the earlier line
+
+    def test_crlf_and_comment_only_lines(self):
+        self.assertEqual(config.lint_sn_list('# a\r\n11111 all\r\n   # b\r\n'), [])
 
 
 # ---------------------------------------------------------------------------
