@@ -161,7 +161,9 @@ CI 會擋「程式內版本 ≠ 標籤」的發佈，因此順序固定：
 2. commit。
 3. 打標籤並推送：`git tag v0.1.2 && git push origin v0.1.2`。
 4. GitHub Actions 先跑 `version-guard`（比對程式內版本與標籤，不一致直接失敗），再建 Windows 可攜包並建立 Release。
-5. Release 說明可事後用 `gh release edit <tag> --notes-file ...` 補上。
+5. Release 說明可事後補上，`gh` 須指定 lilasrepo 的獨立設定（否則會以預設帳號執行）：
+   - Git Bash：`GH_CONFIG_DIR="$HOME/.config/gh-lilasrepo" gh release edit <tag> --notes-file ...`
+   - PowerShell：`$env:GH_CONFIG_DIR="$HOME\.config\gh-lilasrepo"; gh release edit <tag> --notes-file ...`
 
 > 更新檢查用**版本 tuple** 比較，標籤請維持數字式 `vX.Y.Z`。
 
