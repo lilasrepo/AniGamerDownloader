@@ -137,6 +137,7 @@ data/invalid_cookie.txt
 data/sn_list.txt
 data/aniGamer.db
 data/download_queue.json
+data/catalog_cache.json
 data/logs/
 data/temp/
 data/bangumi/

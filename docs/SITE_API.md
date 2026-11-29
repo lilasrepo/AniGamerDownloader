@@ -150,6 +150,24 @@ App 改版時這個 UA／版本號可能要跟著更新。
 | 彈幕關鍵字 | `GET https://ani.gamer.com.tw/ajax/keywordGet.php` | `core/danmu.py` 約 77 |
 | 匯入「我的動畫」 | `GET https://ani.gamer.com.tw/mygather.php` | `app/daemon.py` 約 902 |
 
+### 4.1 探索（片單分頁：本季新番／熱門榜／完整目錄）
+
+**匿名、與帳號完全隔離**：`app/catalog.py` 直接用 `requests.get`，不帶 cookie、不經過
+`core/engine.py`。只在按鈕按下時發出，一次一個、間隔至少 3 秒、不重試，結果快取在
+`data/catalog_cache.json`（時刻表與熱門榜 12 小時、評分 7 天、完整目錄手動更新）。
+解析是純函式，在 `core/catalog.py`（測試：`tests/test_catalog.py`）。
+
+| 步驟代碼 | 端點 | 解析 | 壞掉症狀 |
+|---|---|---|---|
+| `catalog-schedule` | `GET https://ani.gamer.com.tw/`（首頁） | `parse_week_schedule`：`div.day-list` > `h3.day-title` + `a.text-anime-info`（`.text-anime-time` / `.text-anime-name` / `.text-anime-number`） | 「首頁找不到每週新番時刻表」 |
+| `catalog-list`、`catalog-full` | `GET animeList.php?tags=&category=&target=&sort=&page=`（`sort=1` 依年份、`sort=2` 依**月**人氣；`全部` = 不篩選；每頁 28 部） | `parse_anime_list`：`a.theme-list-main`（href `animeRef.php?sn=`）、`.theme-name`、`.theme-time`、`.theme-number`、`.show-view-number p`；頁數取最大的 `page=` | 「目錄頁找不到作品卡片」 |
+| `catalog-meta` | `GET animeVideo.php?sn=`，或 `animeRef.php?sn=`（301 轉到該作品的影片頁） | `parse_video_meta`：JSON-LD `VideoObject` 的 `aggregateRating`（整部作品的 ACG 評分）、`interactionStatistic`（**單集**觀看數）、`contentRating`、`director`、`productionCompany` | 「影片頁找不到 JSON-LD VideoObject」 |
+| `catalog-ref` | `GET animeRef.php?sn=`（不跟隨轉址，只讀 `Location`） | `video_sn_from_location` | 「作品頁沒有轉到任何影片」 |
+
+- **目錄卡片的 sn 是作品 sn（`animeRef`），不是影片 sn。** 片單需要影片 sn，所以「加入追番」前會讀一次轉址；
+  查過評分的作品已經知道對應（`ref_to_sn`），就不再發請求。
+- 失敗時原始回應傾印為 `data/logs/diag/*catalog-<步驟>*`，修復流程同第 7 節。
+
 ---
 
 ## 5. Cookie 自動刷新契約（**高風險，勿隨意改**）

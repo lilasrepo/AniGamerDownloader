@@ -4,6 +4,8 @@
 // dialog off the top bar). The task poll is gated on the Dashboard tab being
 // active AND the document being visible.
 
+import { initExplore, openExplore, noteSnListChanged } from './explore.js';
+
 // id_list comes from settings_id_list.js (classic <script> loaded before this module).
 const id_list = window.id_list;
 
@@ -13,23 +15,49 @@ let dataArrays; // user config json
 
 const byId = (id) => document.getElementById(id);
 
-function showUploadStatus(ok) {
-	byId('uploadOk').style.display = ok ? '' : 'none';
-	byId('uploadFailed').style.display = ok ? 'none' : '';
-	byId('uploadStatus').showModal();
+// Write text only when it changed. Several of these elements sit in live
+// regions and are refreshed every poll; re-writing the same string would
+// replace the text node and could make a screen reader repeat it each second.
+function setText(el, text) {
+	if (el && el.textContent !== text) el.textContent = text;
 }
 
-// Transient bottom-right notice. Used instead of alert() for outcomes the user
-// does not need to acknowledge — an alert costs a second click for information
-// that is already visible in the UI a moment later.
+// Save outcomes used to open a modal that needed a click to dismiss; they are
+// non-blocking toasts now (a failure stays until closed).
+function showUploadStatus(ok) {
+	if (ok) showToast('配置已成功提交。');
+	else showToast('配置提交失敗。', 'error');
+}
+
+// Transient notice under the top bar. Used instead of alert() for outcomes the
+// user does not need to acknowledge — an alert costs a second click for
+// information that is already visible in the UI a moment later. Errors are the
+// exception: they stay until closed, since they exist nowhere else on screen.
 let toastTimer = null;
+function hideToast() {
+	clearTimeout(toastTimer);
+	const el = byId('toast');
+	if (el) el.className = 'toast';
+}
 function showToast(message, kind) {
 	const el = byId('toast');
 	if (!el) return;
-	el.textContent = message;
+	const isError = kind === 'error';
+	byId('toast_msg').textContent = message;
+	byId('toast_close').hidden = !isError;
 	el.className = 'toast is-shown' + (kind ? ' is-' + kind : '');
 	clearTimeout(toastTimer);
-	toastTimer = setTimeout(() => { el.className = 'toast'; }, kind === 'error' ? 6000 : 3500);
+	if (!isError) toastTimer = setTimeout(hideToast, 3500);
+}
+
+// Disable a button for the duration of an async action (no double submit).
+async function withBusy(btn, fn) {
+	if (btn) btn.disabled = true;
+	try {
+		return await fn();
+	} finally {
+		if (btn) btn.disabled = false;
+	}
 }
 
 // ============================================================================
@@ -88,6 +116,12 @@ function renderGroupSummaries() {
 	sysBits.push(dataArrays.save_logs ? '保留 ' + dataArrays.quantity_of_logs + ' 份日誌' : '不記錄日誌');
 	sysBits.push(dataArrays.check_latest_version ? '啟動時檢查更新' : '不檢查更新');
 	set('sum_system', sysBits.join(' ・ '));
+
+	// the summaries are ellipsised on one line: the full text on hover
+	for (const id of ['sum_paths', 'sum_filename', 'sum_system']) {
+		const el = byId(id);
+		if (el) el.title = el.textContent;
+	}
 }
 
 async function reloadSetting() {
@@ -96,7 +130,27 @@ async function reloadSetting() {
 
 // ---- config save ------------------------------------------------------------
 
-async function readSettings() {
+// Native constraint validation (min / max / step / required on the inputs).
+// Without it an emptied number field saved as 0. Reports the first bad field.
+function settingsValid() {
+	for (const id of id_list) {
+		const el = byId(id);
+		if (el && el.willValidate && !el.checkValidity()) {
+			const group = el.closest('details');
+			if (group) group.open = true;   // the field may sit in a collapsed group
+			el.reportValidity();
+			return false;
+		}
+	}
+	return true;
+}
+
+function readSettings() {
+	if (!settingsValid()) return;
+	return withBusy(byId('saveBtn'), uploadSettings);
+}
+
+async function uploadSettings() {
 	for (const id of id_list) {
 		const el = byId(id);
 		switch (el.type) {
@@ -139,18 +193,34 @@ function getUA() {
 
 // ---- manual task ------------------------------------------------------------
 
+// Inline error on the link field: aria-invalid + a described-by message, and
+// focus goes back to the field so the message is read with it.
+function setManualLinkError(message) {
+	const input = byId('manual_link');
+	const err = byId('manual_link_error');
+	err.textContent = message || '';
+	err.hidden = !message;
+	if (message) {
+		input.setAttribute('aria-invalid', 'true');
+		input.focus();
+	} else {
+		input.removeAttribute('aria-invalid');
+	}
+}
+
 async function readManualConfig() {
 	const link = byId('manual_link').value;
 	if (link.length === 0) {
-		showToast('請輸入影片連結或 sn。', 'error');
+		setManualLinkError('請輸入影片連結或 sn。');
 		return;
 	}
 
 	const sn = link.replace(/(https:\/\/)?ani\.gamer\.com\.tw\/animeVideo\.php\?sn=/i, '').trim();
 	if (!/^\d+$/.test(sn)) {
-		showToast('看不出 sn：請貼上播放頁網址，或直接填 sn 數字。', 'error');
+		setManualLinkError('看不出 sn：請貼上播放頁網址，或直接填 sn 數字。');
 		return;
 	}
+	setManualLinkError('');
 
 	// Staged, not started — same as every other download path now.
 	await doEnqueue([{
@@ -167,7 +237,11 @@ async function readManualConfig() {
 
 // ---- sn_list ----------------------------------------------------------------
 
-async function postSnList() {
+function postSnList() {
+	return withBusy(byId('snListSubmit'), uploadSnList);
+}
+
+async function uploadSnList() {
 	try {
 		const resp = await fetch('/sn_list', {
 			method: 'POST',
@@ -179,6 +253,7 @@ async function postSnList() {
 		showUploadStatus(true);
 		await showSnList();
 		renderSnListWarnings(result.warnings);
+		noteSnListChanged();   // 探索's 已追番 marks follow the saved list
 	} catch (e) {
 		showUploadStatus(false);
 	}
@@ -196,9 +271,18 @@ function renderSnListWarnings(warnings) {
 		+ warnings.map((w) => '第 ' + w.line + ' 行　' + w.text + '\n　→ ' + w.problem).join('\n');
 }
 
+// The text last loaded into the editor: if the textarea differs, it holds
+// unsaved edits (探索's 加入追番 refuses to run then — see explore.js).
+let snListLoaded = '';
+
 async function showSnList() {
 	const resp = await fetch('data/sn_list');
-	byId('sn_list').value = await resp.text();
+	snListLoaded = await resp.text();
+	byId('sn_list').value = snListLoaded;
+}
+
+function snListDirty() {
+	return byId('sn_list').value !== snListLoaded;
 }
 
 // ---- cookie -----------------------------------------------------------------
@@ -216,7 +300,11 @@ async function showCookie() {
 	if (sum) sum.textContent = data.masked ? '已設定 cookie' : '尚未設定 cookie';
 }
 
-async function postCookie() {
+function postCookie() {
+	return withBusy(byId('cookieSubmit'), uploadCookie);
+}
+
+async function uploadCookie() {
 	try {
 		// write the cookie text (mirrors sn_list: text/plain body to /cookie)
 		const resp = await fetch('/cookie', {
@@ -253,6 +341,7 @@ async function postCookie() {
 const POLL_URL = 'data/tasks_progress_json';
 const LOG_URL = 'data/log_tail?lines=100';
 const POLL_INTERVAL = 1000;
+const POLL_TIMEOUT = 8000;   // ms; a poll taking longer counts as a failed poll
 let lastLogText = '';      // last rendered log text; skip DOM churn when unchanged
 
 let monitorActive = false; // true only while the Monitor tab is the active tab
@@ -278,7 +367,7 @@ function canPoll() {
 // Build a task card. `waiting` cards are scheduled-but-not-started: same row,
 // no progress bar (there is no progress to show yet).
 function createCard(sn, info, waiting) {
-	const card = document.createElement('div');
+	const card = document.createElement('li');
 	card.className = 'task-card' + (waiting ? ' is-waiting' : '');
 	card.id = 'task' + sn;
 	card.dataset.mode = waiting ? 'waiting' : 'active';
@@ -299,20 +388,21 @@ function createCard(sn, info, waiting) {
 	body.appendChild(status);
 
 	if (!waiting) {
-		const progress = document.createElement('div');
-		progress.className = 'progress';
-
-		const bar = document.createElement('div');
-		bar.className = 'progress-bar';
+		// native <progress>: exposes the value to assistive technology. Not a
+		// live region — it updates every second.
+		const bar = document.createElement('progress');
+		bar.className = 'progress';
 		bar.id = 'bar' + sn;
+		bar.max = 100;
+		bar.value = 0;
+		bar.setAttribute('aria-labelledby', header.id);
 
 		const text = document.createElement('span');
 		text.className = 'progress-text';
 		text.id = 'ptext' + sn;
 
-		progress.appendChild(bar);
-		progress.appendChild(text);
-		body.appendChild(progress);
+		body.appendChild(bar);
+		body.appendChild(text);
 		setProgress(bar, text, info.rate, info.eta);
 	}
 
@@ -339,10 +429,10 @@ function waitingStatus(info) {
 // eta = estimated seconds left (server-side, from how fast the percentage moves);
 // null/undefined while there is not enough data, and not shown once finished.
 function setProgress(bar, text, rate, eta) {
-	const pct = Math.round(Number(rate) || 0);
-	bar.style.width = pct + '%';
+	const pct = Math.min(100, Math.max(0, Math.round(Number(rate) || 0)));
+	bar.value = pct;
 	const left = (typeof eta === 'number' && eta > 0 && pct < 100) ? ' · 約剩 ' + formatDuration(eta) : '';
-	text.textContent = pct + '%' + left;
+	setText(text, pct + '%' + left);
 }
 
 function formatDuration(seconds) {
@@ -374,9 +464,9 @@ function renderQueue(items) {
 	if (!section) return;
 	items = Array.isArray(items) ? items : [];
 
-	byId('stat_queue').textContent = String(items.length);
-	byId('queue_count').textContent = items.length + ' 項';
-	section.style.display = items.length === 0 ? 'none' : '';
+	setText(byId('stat_queue'), String(items.length));
+	setText(byId('queue_count'), items.length + ' 項');
+	section.hidden = items.length === 0;
 
 	// path is part of the signature: re-adding an item keeps its id but can change
 	// where it lands, and a stale path on screen would be worse than a rebuild.
@@ -385,9 +475,9 @@ function renderQueue(items) {
 	queueSignature = signature;
 
 	const list = byId('queue_list');
-	list.textContent = '';
+	list.replaceChildren();
 	items.forEach((item) => {
-		const row = document.createElement('div');
+		const row = document.createElement('li');
 		row.className = 'queue-row';
 
 		const main = document.createElement('div');
@@ -396,6 +486,7 @@ function renderQueue(items) {
 		const name = document.createElement('span');
 		name.className = 'queue-name';
 		name.textContent = item.title;
+		name.title = item.title;   // ellipsised on one line: full text on hover
 		main.appendChild(name);
 
 		if (item.path) {
@@ -511,9 +602,9 @@ function renderWorkList(active, pending) {
 	const activeSns = Object.keys(active);
 	const pendingSns = Object.keys(pending).filter((sn) => !(sn in active));
 
-	byId('stat_active').textContent = String(activeSns.length);
-	byId('stat_pending').textContent = String(pendingSns.length);
-	byId('no_task').style.display = (activeSns.length + pendingSns.length) === 0 ? '' : 'none';
+	setText(byId('stat_active'), String(activeSns.length));
+	setText(byId('stat_pending'), String(pendingSns.length));
+	byId('no_task').hidden = (activeSns.length + pendingSns.length) !== 0;
 
 	const wanted = [];
 	activeSns.forEach((sn) => wanted.push({ sn, info: active[sn], waiting: false }));
@@ -530,11 +621,11 @@ function renderWorkList(active, pending) {
 		}
 		if (card) {
 			if (item.waiting) {
-				byId('header' + item.sn).textContent = waitingTitle(item.sn, item.info);
-				byId('status' + item.sn).textContent = waitingStatus(item.info);
+				setText(byId('header' + item.sn), waitingTitle(item.sn, item.info));
+				setText(byId('status' + item.sn), waitingStatus(item.info));
 			} else {
-				byId('header' + item.sn).textContent = item.info.filename;
-				byId('status' + item.sn).textContent = item.info.status;
+				setText(byId('header' + item.sn), item.info.filename);
+				setText(byId('status' + item.sn), item.info.status);
 				setProgress(byId('bar' + item.sn), byId('ptext' + item.sn), item.info.rate, item.info.eta);
 			}
 		} else {
@@ -547,7 +638,7 @@ function renderWorkList(active, pending) {
 
 	// drop cards for tasks that finished and left both dicts
 	const keep = new Set(wanted.map((i) => 'task' + i.sn));
-	Array.prototype.slice.call(panel.children).forEach(function (child) {
+	[...panel.children].forEach(function (child) {
 		if (!keep.has(child.id)) child.remove();
 	});
 }
@@ -566,29 +657,30 @@ function poll() {
 	}
 	inFlight = true;
 	controller = new AbortController();
-	const opts = { signal: controller.signal };
+	// A hung request would otherwise leave inFlight set and stop the poll for
+	// good; the timeout turns it into an ordinary failure (TimeoutError).
+	const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(POLL_TIMEOUT)]);
 
-	Promise.all([
-		fetch(POLL_URL, opts).then(function (resp) {
-			if (!resp.ok) {
-				const err = new Error('HTTP ' + resp.status);
-				err.httpStatus = resp.status;
-				throw err;
-			}
-			return resp.json();
-		}),
-		// log is best-effort: a failure here must not break progress polling
-		fetch(LOG_URL, opts).then(function (resp) {
-			return resp.ok ? resp.json() : null;
-		}).catch(function () {
-			return null;
-		}),
-	])
-		.then(function (results) {
+	// log is best-effort and low priority: a failure or a slow log must not
+	// break or delay the progress render, so it renders on its own
+	const logDone = fetch(LOG_URL, { signal, priority: 'low' }).then(function (resp) {
+		return resp.ok ? resp.json() : null;
+	}).then(function (payload) {
+		if (payload) renderLog(payload);
+	}).catch(function () { /* next poll retries */ });
+
+	const tasksDone = fetch(POLL_URL, { signal }).then(function (resp) {
+		if (!resp.ok) {
+			const err = new Error('HTTP ' + resp.status);
+			err.httpStatus = resp.status;
+			throw err;
+		}
+		return resp.json();
+	})
+		.then(function (payload) {
 			pollFailures = 0;
 			setConnBanner('');
-			renderTasks(results[0]);
-			if (results[1]) renderLog(results[1]);
+			renderTasks(payload);
 		})
 		.catch(function (err) {
 			// stopPolling() aborts the request on every tab switch / hidden page:
@@ -601,12 +693,13 @@ function poll() {
 			} else {
 				setConnBanner('與 AniGamerDownloader 失去連線，程式可能已停止。重新啟動後此頁會自動恢復。');
 			}
-		})
-		.finally(function () {
-			inFlight = false;
-			controller = null;
-			scheduleNext();
 		});
+
+	Promise.allSettled([tasksDone, logDone]).then(function () {
+		inFlight = false;
+		controller = null;
+		scheduleNext();
+	});
 }
 
 function stopPolling() {
@@ -690,16 +783,24 @@ async function loadInventory() {
 	}
 }
 
+// Column names of the per-series table. Also re-stated on each cell
+// (data-label) for the stacked narrow layout, where the header row is hidden.
+const INV_COLUMNS = ['集數', '解析度', '大小（實際 / 紀錄）', '狀態', '操作'];
+
 function makeRow(ep, animeName) {
 	const tr = document.createElement('tr');
 
-	const tdEp = document.createElement('td');
+	// the episode is the row header: each cell is read as "第 N 集, 解析度 …"
+	const tdEp = document.createElement('th');
+	tdEp.scope = 'row';
 	tdEp.textContent = '第 ' + ep.episode + ' 集';
 
 	const tdRes = document.createElement('td');
+	tdRes.dataset.label = INV_COLUMNS[1];
 	tdRes.textContent = ep.resolution ? ep.resolution + 'P' : '—';
 
 	const tdSize = document.createElement('td');
+	tdSize.dataset.label = '大小';
 	tdSize.className = 'inv-size';
 	if (ep.exists) {
 		tdSize.textContent = ep.actual_size + ' / ' + ep.db_size + ' MB';
@@ -708,6 +809,7 @@ function makeRow(ep, animeName) {
 	}
 
 	const tdState = document.createElement('td');
+	tdState.dataset.label = INV_COLUMNS[3];
 	const badge = document.createElement('span');
 	badge.id = 'inv_badge_' + ep.sn;
 	setBadge(badge, ep.state);
@@ -730,9 +832,46 @@ function makeRow(ep, animeName) {
 	return tr;
 }
 
+// Search box: re-filter at most once per pause in typing, and not while an IME
+// is still composing (a half-typed 注音 syllable is not a query yet).
+let invSearchTimer = null;
+function scheduleInventoryFilter(ev) {
+	if (ev && ev.isComposing) return;
+	clearTimeout(invSearchTimer);
+	invSearchTimer = setTimeout(renderInventory, 150);
+}
+
+function makeInvTable(series) {
+	const table = document.createElement('table');
+	table.className = 'inv-table';
+
+	const caption = document.createElement('caption');
+	caption.className = 'sr-only';
+	caption.textContent = series.anime_name + ' 各集下載狀態';
+	table.appendChild(caption);
+
+	const thead = document.createElement('thead');
+	const headRow = document.createElement('tr');
+	INV_COLUMNS.forEach((label) => {
+		const th = document.createElement('th');
+		th.scope = 'col';
+		th.textContent = label;
+		headRow.appendChild(th);
+	});
+	thead.appendChild(headRow);
+	table.appendChild(thead);
+
+	const tbody = document.createElement('tbody');
+	series.episodes.forEach((ep) => tbody.appendChild(makeRow(ep, series.anime_name)));
+	table.appendChild(tbody);
+	return table;
+}
+
+let invSeriesSeq = 0;   // unique ids for the disclosure button -> body link
+
 function renderInventory() {
 	const container = byId('inventory_list');
-	container.textContent = '';
+	container.replaceChildren();
 
 	if (!inventoryData.length) {
 		container.textContent = '資料庫中沒有任何紀錄。';
@@ -761,12 +900,22 @@ function renderInventory() {
 		if (problemsOnly && (c.missing || 0) + (c.suspect || 0) === 0) return;
 		shown += 1;
 
-		const group = document.createElement('details');
+		// Disclosure = a button with aria-expanded + a body it shows/hides. Not
+		// <details>/<summary>: the action buttons share the head row, and a
+		// <summary> may not contain interactive content.
+		const group = document.createElement('div');
 		group.className = 'inv-series';
-		if ((c.missing || 0) + (c.suspect || 0) > 0) group.open = true; // auto-open problem series
+		const startOpen = (c.missing || 0) + (c.suspect || 0) > 0; // auto-open problem series
+		const bodyId = 'inv_series_body_' + (++invSeriesSeq);
 
-		const summary = document.createElement('summary');
-		summary.className = 'inv-series-head';
+		const head = document.createElement('div');
+		head.className = 'inv-series-head';
+
+		const toggle = document.createElement('button');
+		toggle.type = 'button';
+		toggle.className = 'inv-series-toggle';
+		toggle.setAttribute('aria-expanded', startOpen ? 'true' : 'false');
+		toggle.setAttribute('aria-controls', bodyId);
 
 		const name = document.createElement('span');
 		name.className = 'inv-series-name';
@@ -783,11 +932,10 @@ function renderInventory() {
 		const allSns = series.episodes.map((e) => e.sn);
 		const existingSns = series.episodes.filter((e) => e.exists).map((e) => e.sn);
 		if (existingSns.length) {
-			actions.appendChild(makeBtn('整部驗證', 'btn-secondary btn-sm', (ev) => { ev.preventDefault(); doVerify(existingSns, ev.currentTarget); }));
+			actions.appendChild(makeBtn('整部驗證', 'btn-secondary btn-sm', (ev) => doVerify(existingSns, ev.currentTarget)));
 		}
-		actions.appendChild(makeBtn('整部重置', 'btn-dark btn-sm', (ev) => { ev.preventDefault(); doReset(allSns); }));
-		actions.appendChild(makeBtn('整部加入佇列', 'btn-secondary btn-sm', (ev) => {
-			ev.preventDefault();
+		actions.appendChild(makeBtn('整部重置', 'btn-dark btn-sm', () => doReset(allSns)));
+		actions.appendChild(makeBtn('整部加入佇列', 'btn-secondary btn-sm', () => {
 			doEnqueue(series.episodes.map((e) => ({
 				kind: 'db', sn: e.sn, title: series.anime_name + ' 第 ' + e.episode + ' 集',
 				path: e.path || '',
@@ -795,21 +943,28 @@ function renderInventory() {
 		}));
 		const missingSns = series.episodes.filter((e) => e.state === 'missing').map((e) => e.sn);
 		if (missingSns.length) {
-			actions.appendChild(makeBtn('移除缺檔 (' + missingSns.length + ')', 'btn-danger btn-sm', (ev) => { ev.preventDefault(); doDelete(missingSns, '《' + series.anime_name + '》的缺檔紀錄'); }));
+			actions.appendChild(makeBtn('移除缺檔 (' + missingSns.length + ')', 'btn-danger btn-sm', () => doDelete(missingSns, '《' + series.anime_name + '》的缺檔紀錄')));
 		}
-		actions.appendChild(makeBtn('整部移除', 'btn-danger btn-sm', (ev) => { ev.preventDefault(); doDelete(allSns, '《' + series.anime_name + '》全部 ' + allSns.length + ' 集'); }));
+		actions.appendChild(makeBtn('整部移除', 'btn-danger btn-sm', () => doDelete(allSns, '《' + series.anime_name + '》全部 ' + allSns.length + ' 集')));
 
-		summary.appendChild(name);
-		summary.appendChild(meta);
-		summary.appendChild(actions);
-		group.appendChild(summary);
+		toggle.appendChild(name);
+		toggle.appendChild(meta);
+		head.appendChild(toggle);
+		head.appendChild(actions);
+		group.appendChild(head);
 
-		const table = document.createElement('table');
-		table.className = 'inv-table';
-		const tbody = document.createElement('tbody');
-		series.episodes.forEach((ep) => tbody.appendChild(makeRow(ep, series.anime_name)));
-		table.appendChild(tbody);
-		group.appendChild(table);
+		// Built even while closed: 整部驗證 / 深度驗證 update the episode badges
+		// by id, closed series included.
+		const body = document.createElement('div');
+		body.id = bodyId;
+		body.hidden = !startOpen;
+		body.appendChild(makeInvTable(series));
+		toggle.addEventListener('click', () => {
+			const open = toggle.getAttribute('aria-expanded') !== 'true';
+			toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+			body.hidden = !open;
+		});
+		group.appendChild(body);
 		container.appendChild(group);
 	});
 
@@ -967,7 +1122,7 @@ function applyBatchState() {
 	// whether shutdown is available is independent of the daemon (it stops the serving process itself)
 	shutdownBtn.disabled = false;
 	if (!batchDaemon) {
-		badge.textContent = 'daemon 未運行';
+		setText(badge, 'daemon 未運行');
 		badge.className = 'badge st-none';
 		btn.disabled = true;
 		btn.textContent = '無法控制';
@@ -979,22 +1134,22 @@ function applyBatchState() {
 	checkBtn.disabled = false;
 	if (batchPaused) {
 		if (batchReason === 'startup') {
-			badge.textContent = '待命中（尚未連線）';
+			setText(badge, '待命中（尚未連線）');
 			badge.title = '啟動時不主動連線。按「繼續」或「立即檢查」才會開始更新。';
 		} else if (batchReason === 'failures') {
-			badge.textContent = '已自動暫停（連續失敗 ' + batchFailures + '）';
+			setText(badge, '已自動暫停（連續失敗 ' + batchFailures + '）');
 			badge.title = '連續失敗過多，已停止繼續請求。'
 				+ (batchLastFailure ? '最後一次失敗：' + batchLastFailure + ' ' : '')
 				+ '建議先跑「網站健檢」與「帳號健檢」找出原因。';
 		} else {
-			badge.textContent = '已暫停';
+			setText(badge, '已暫停');
 			badge.title = '';
 		}
 		badge.className = 'badge st-suspect';
 		btn.textContent = '繼續';
 		btn.className = 'btn btn-primary';
 	} else {
-		badge.textContent = '運行中';
+		setText(badge, '運行中');
 		badge.title = '';
 		badge.className = 'badge st-ok';
 		btn.textContent = '暫停';
@@ -1033,7 +1188,7 @@ async function runDoctor() {
 	const prevText = btn.textContent;
 	btn.disabled = true;
 	btn.textContent = '健檢中…';
-	out.style.display = 'block';
+	out.hidden = false;
 	out.textContent = '健檢中，請稍候…（若帳號非 VIP 需等待廣告時間，約數十秒）';
 	try {
 		const r = await postJson('/doctor', {});
@@ -1258,6 +1413,7 @@ async function toggleBatch() {
 
 const TABS = ['dashboard', 'queue', 'library', 'settings'];
 const DEFAULT_TAB = 'dashboard';
+const BASE_TITLE = document.title;
 
 // Hashes from the previous six-tab layout, so old bookmarks still land somewhere
 // sensible instead of silently falling back to the default tab.
@@ -1286,12 +1442,13 @@ function activateTab(name) {
 
 	for (const t of TABS) {
 		const panel = byId('panel-' + t);
-		const button = byId('tab-' + t);
+		const link = byId('tab-' + t);
 		const active = t === tab;
 		panel.classList.toggle('is-active', active);
-		button.classList.toggle('is-active', active);
-		button.setAttribute('aria-selected', active ? 'true' : 'false');
+		if (active) link.setAttribute('aria-current', 'page');
+		else link.removeAttribute('aria-current');
 	}
+	document.title = byId('tab-' + tab).textContent + ' · ' + BASE_TITLE;
 
 	// gate the task poll on the Dashboard tab being active
 	monitorActive = tab === 'dashboard';
@@ -1306,20 +1463,55 @@ function activateTab(name) {
 	if (tab === 'library') {
 		loadInventory();
 	}
+	// 探索 paints from the server-side cache only — no request to the site
+	if (tab === 'queue') {
+		openExplore();
+	}
 
 }
 
-// User-initiated tab switch: push a history entry by assigning location.hash
-// (this also fires `hashchange`, which renders the tab). Guard against
-// re-clicking the active tab so we don't stack duplicate history entries.
-function selectTab(name) {
-	const target = '#' + (TABS.includes(name) ? name : DEFAULT_TAB);
-	if (location.hash === target) {
-		// already here (e.g. re-click) — just re-render without a new entry
-		activateTab(name);
-	} else {
-		location.hash = target; // pushes history + triggers hashchange -> activateTab
-	}
+// After an in-page navigation, move focus to the new view's (visually hidden)
+// h1, so keyboard and screen-reader users land at the top of what changed.
+// preventScroll: the fixed top bar already shows where we are.
+function focusPanelHeading(name) {
+	const h = byId('h-' + (TABS.includes(name) ? name : DEFAULT_TAB));
+	if (h) h.focus({ preventScroll: true });
+}
+
+// ============================================================================
+// TOOLTIPS — the [data-tip] bubble is drawn by CSS (visual only); this gives
+// the same text to assistive technology and adds Esc-to-dismiss.
+// ============================================================================
+
+function initTooltips() {
+	// One hidden holder of description texts; aria-describedby may point at
+	// hidden elements and still reads their text.
+	const holder = document.createElement('div');
+	holder.hidden = true;
+	document.body.appendChild(holder);
+
+	document.querySelectorAll('[data-tip]').forEach((el, i) => {
+		const desc = document.createElement('span');
+		desc.id = 'tip_desc_' + i;
+		desc.textContent = el.dataset.tip;
+		holder.appendChild(desc);
+		// a tip on a <label> describes the control inside it, not the label
+		const target = el.tagName === 'LABEL'
+			? el.querySelector('input, select, textarea') || el
+			: el;
+		const prev = target.getAttribute('aria-describedby');
+		target.setAttribute('aria-describedby', prev ? prev + ' ' + desc.id : desc.id);
+	});
+
+	// Esc hides any open bubble (WCAG 1.4.13 "dismissible"); it comes back on
+	// the next pointer move or focus change.
+	const root = document.documentElement;
+	document.addEventListener('keydown', (ev) => {
+		if (ev.key === 'Escape') root.classList.add('tips-dismissed');
+	});
+	const restore = () => root.classList.remove('tips-dismissed');
+	document.addEventListener('pointermove', restore, { passive: true });
+	document.addEventListener('focusin', restore);
 }
 
 // ============================================================================
@@ -1344,7 +1536,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
 	// inventory (Database) + batch pause (Monitor) actions
 	byId('invRefreshBtn').addEventListener('click', loadInventory);
-	byId('invSearch').addEventListener('input', renderInventory);
+	byId('invSearch').addEventListener('input', scheduleInventoryFilter);
+	byId('invSearch').addEventListener('compositionend', scheduleInventoryFilter);
 	byId('invProblemsOnly').addEventListener('change', renderInventory);
 	byId('invVerifyBtn').addEventListener('click', () => doVerify());
 	byId('invPurgeBtn').addEventListener('click', (ev) => purgeMissing(ev.currentTarget));
@@ -1367,12 +1560,33 @@ document.addEventListener('DOMContentLoaded', () => {
 	byId('queueStartAllBtn').addEventListener('click', () => startQueue([]));
 	byId('queueClearBtn').addEventListener('click', clearQueue);
 
-	// tab buttons — selectTab assigns location.hash so back/forward works
+	// nav links: the href does the navigation (and the history entry); only a
+	// re-click on the current page needs handling, since it fires no hashchange
 	for (const t of TABS) {
-		byId('tab-' + t).addEventListener('click', () => selectTab(t));
+		byId('tab-' + t).addEventListener('click', (ev) => {
+			if (location.hash === '#' + t) {
+				ev.preventDefault();
+				activateTab(t);
+				focusPanelHeading(t);
+			}
+		});
 	}
-	// back/forward navigation between hashes (also driven by selectTab's hash write)
-	window.addEventListener('hashchange', () => activateTab(tabFromLocation()));
+	// link clicks and back/forward both land here
+	window.addEventListener('hashchange', () => {
+		const tab = tabFromLocation();
+		activateTab(tab);
+		focusPanelHeading(tab);
+	});
+
+	// toast close (errors stay until closed); the manual-link error clears as
+	// soon as the field is edited
+	byId('toast_close').addEventListener('click', hideToast);
+	byId('manual_link').addEventListener('input', () => {
+		if (byId('manual_link').hasAttribute('aria-invalid')) setManualLinkError('');
+	});
+
+	initTooltips();
+	initExplore({ showToast, snListDirty, onFollowed: showSnList });
 
 	// initial tab from path/hash; render without rewriting the URL on first paint
 	activateTab(tabFromLocation());

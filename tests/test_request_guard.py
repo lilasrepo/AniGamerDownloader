@@ -74,5 +74,30 @@ class OriginAllowed(unittest.TestCase):
             self.assertTrue(guard.origin_allowed(method, 'https://evil.example', 'cross-site', self.HOST))
 
 
+class CrossSiteReadAllowed(unittest.TestCase):
+    def test_own_and_typed_requests_pass(self):
+        self.assertTrue(guard.cross_site_read_allowed('same-origin', 'cors', 'empty'))
+        self.assertTrue(guard.cross_site_read_allowed('none', 'navigate', 'document'))   # typed URL
+
+    def test_headers_absent_pass(self):
+        # curl, urllib, browsers without Fetch Metadata
+        self.assertTrue(guard.cross_site_read_allowed(None, None, None))
+
+    def test_cross_site_link_navigation_passes(self):
+        self.assertTrue(guard.cross_site_read_allowed('cross-site', 'navigate', 'document'))
+
+    def test_cross_site_subresource_and_fetch_are_refused(self):
+        self.assertFalse(guard.cross_site_read_allowed('cross-site', 'no-cors', 'image'))
+        self.assertFalse(guard.cross_site_read_allowed('cross-site', 'cors', 'empty'))
+        self.assertFalse(guard.cross_site_read_allowed('Cross-Site', 'no-cors', 'script'))
+
+    def test_cross_site_iframe_is_refused(self):
+        self.assertFalse(guard.cross_site_read_allowed('cross-site', 'navigate', 'iframe'))
+
+    def test_same_site_other_port_is_not_this_check(self):
+        # another local port is same-site; origin_allowed already covers writes
+        self.assertTrue(guard.cross_site_read_allowed('same-site', 'no-cors', 'image'))
+
+
 if __name__ == '__main__':
     unittest.main()

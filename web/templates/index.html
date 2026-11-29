@@ -3,6 +3,7 @@
 	<head>
 		<meta charset="utf-8">
 		<meta name="viewport" content="width=device-width, initial-scale=1">
+		<meta name="color-scheme" content="light">
 		<link rel="shortcut icon" href="../static/img/AniGamerDownloader.ico" type="image/x-icon">
 		<link rel="stylesheet" href="../static/css/app.css">
 		<title>AniGamerDownloader控制臺</title>
@@ -11,22 +12,23 @@
 		<!-- Top navigation bar -->
 		<header class="topbar">
 			<a class="brand" href="#dashboard">動畫瘋下載控制臺</a>
-			<nav class="tabs" role="tablist" aria-label="主導覽">
-				<button class="tab" type="button" role="tab" id="tab-dashboard" aria-controls="panel-dashboard" aria-selected="true">儀表板</button>
-				<button class="tab" type="button" role="tab" id="tab-queue" aria-controls="panel-queue" aria-selected="false">片單</button>
-				<button class="tab" type="button" role="tab" id="tab-library" aria-controls="panel-library" aria-selected="false">資料庫</button>
-				<button class="tab" type="button" role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false">設定</button>
+			<!-- Page navigation, so plain links + aria-current (not an ARIA tablist) -->
+			<nav class="tabs" aria-label="主導覽">
+				<a class="tab" href="#dashboard" id="tab-dashboard" aria-current="page">儀表板</a>
+				<a class="tab" href="#queue" id="tab-queue">片單</a>
+				<a class="tab" href="#library" id="tab-library">資料庫</a>
+				<a class="tab" href="#settings" id="tab-settings">設定</a>
 			</nav>
 			<div class="topbar-spacer"></div>
 			<div class="topbar-actions">
-				<button id="helpBtn" type="button" class="icon-btn tip-end" aria-label="使用說明" data-tip="使用說明：取得 cookie、編輯片單、解析度與輸出目錄與常見問題。">
+				<button id="helpBtn" type="button" class="icon-btn tip-end tip-below" aria-label="使用說明" data-tip="使用說明：取得 cookie、編輯片單、解析度與輸出目錄與常見問題。">
 					<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
 						<circle cx="12" cy="12" r="9"></circle>
 						<path d="M9.6 9.2a2.5 2.5 0 1 1 3.3 2.4c-.6.2-.9.7-.9 1.3v.6"></path>
 						<path d="M12 17h.01"></path>
 					</svg>
 				</button>
-				<button id="shutdownBtn" type="button" class="btn btn-danger tip-end" disabled
+				<button id="shutdownBtn" type="button" class="btn btn-danger tip-end tip-below" disabled
 					data-tip="完全結束 AniGamerDownloader 程式本身（含背景自動下載與此控制臺）。進行中的下載會中斷，需重新執行 aniGamer.bat 才能再使用。">
 					<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
 						<path d="M12 4v9"></path>
@@ -39,7 +41,8 @@
 
 		<main class="content">
 			<!-- ====================== Dashboard ====================== -->
-			<section class="panel" id="panel-dashboard" role="tabpanel" aria-labelledby="tab-dashboard">
+			<section class="panel" id="panel-dashboard" aria-labelledby="h-dashboard">
+				<h1 class="sr-only" id="h-dashboard" tabindex="-1">儀表板</h1>
 				<div class="statband">
 					<div class="stat">
 						<span class="stat-num" id="stat_active">0</span>
@@ -58,13 +61,14 @@
 
 					<div class="status-cluster">
 						<div class="batch-control" id="account_bar">
-							<div class="batch-state">
+							<div class="batch-state" aria-live="polite">
 								<span class="batch-label">帳號</span>
 								<span id="account_badge" class="badge">讀取中…</span>
 								<span id="account_detail" class="batch-detail"></span>
 							</div>
 							<div class="batch-actions">
 								<input id="accountCheckSn" type="text" inputmode="numeric" class="inv-sn-input" placeholder="sn (可留空)"
+									aria-label="帳號健檢用的影片 sn" autocomplete="off" spellcheck="false" autocapitalize="off"
 									data-tip="要拿來測試的影片 sn。留空就用片單 (sn_list) 的第一筆。">
 								<button id="accountCheckBtn" type="button" class="btn btn-secondary"
 									data-tip="帳號健檢：對動畫瘋發出一次真實請求（deviceid + token），確認 cookie 是否仍被伺服器接受、以及是否為 VIP 帳號。不會自動排程，只在你按下時執行一次。">帳號健檢</button>
@@ -72,7 +76,7 @@
 						</div>
 
 						<div class="batch-control">
-							<div class="batch-state">
+							<div class="batch-state" aria-live="polite">
 								<span class="batch-label">自動批次</span>
 								<span id="batch_state_badge" class="badge">讀取中…</span>
 							</div>
@@ -88,35 +92,38 @@
 					</div>
 				</div>
 
-				<pre id="doctorResult" class="doctor-result" style="display:none"></pre>
+				<!-- the live region stays in the DOM; only the box inside is hidden -->
+				<div aria-live="polite">
+					<pre id="doctorResult" class="doctor-result" hidden></pre>
+				</div>
 
 				<div class="dash-stack">
-					<div id="queue_section" style="display:none">
+					<div id="queue_section" hidden>
 						<div class="block-head">
-							<h3>下載佇列</h3>
+							<h2>下載佇列</h2>
 							<span class="meta" id="queue_count">0 項</span>
 							<span class="note">你加入的項目，按開始才會下載</span>
 							<span class="block-head-spacer"></span>
 							<button id="queueStartAllBtn" type="button" class="btn btn-primary btn-sm">全部開始</button>
 							<button id="queueClearBtn" type="button" class="btn btn-danger btn-sm">清空</button>
 						</div>
-						<div id="queue_list" class="queue-list"></div>
+						<ul id="queue_list" class="queue-list" aria-label="下載佇列"></ul>
 					</div>
 
 					<div>
 						<div class="block-head">
-							<h3>進行中</h3>
+							<h2>進行中</h2>
 						</div>
 						<div class="task-card" id="no_task">
 							<div class="task-card-header">目前沒有進行中的任務</div>
 							<div class="task-card-body">按「立即檢查」掃描片單，或到「片單」分頁加入單次任務。</div>
 						</div>
-						<div id="task_info_panel"></div>
+						<ul id="task_info_panel" class="task-list" aria-label="進行中的任務"></ul>
 					</div>
 
 					<div id="log_section" class="log-section">
 						<div class="log-head">
-							<h3>即時日誌 <span class="log-file" id="log_file"></span></h3>
+							<h2>即時日誌 <span class="log-file" id="log_file"></span></h2>
 							<label class="log-autoscroll"><input id="log_autoscroll" type="checkbox" checked> 自動捲動</label>
 						</div>
 						<pre id="log_view" class="log-view">載入中…</pre>
@@ -125,17 +132,20 @@
 			</section>
 
 			<!-- ====================== Queue (sn_list + one-off task) ====================== -->
-			<section class="panel" id="panel-queue" role="tabpanel" aria-labelledby="tab-queue">
+			<section class="panel" id="panel-queue" aria-labelledby="h-queue">
+				<h1 class="sr-only" id="h-queue" tabindex="-1">片單</h1>
 				<div class="dash-grid">
 					<div class="dash-main">
 						<div class="panel-head">
-							<h2>追番清單</h2>
+							<h2 id="snListHeading">追番清單</h2>
 							<span class="meta">sn_list.txt</span>
 							<span class="note">每次批次檢查都會重新讀取</span>
 						</div>
 						<div class="section" style="margin-top: var(--sp-4)">
-							<textarea id="sn_list" rows="16" spellcheck="false"></textarea>
-							<pre id="sn_list_warnings" class="doctor-result" role="status" hidden></pre>
+							<textarea id="sn_list" rows="16" spellcheck="false" autocapitalize="off" aria-labelledby="snListHeading"></textarea>
+							<div role="status">
+								<pre id="sn_list_warnings" class="doctor-result" hidden></pre>
+							</div>
 							<div class="actions actions-top">
 								<dl class="legend">
 									<dt>all</dt><dd>下載全部集數</dd>
@@ -157,11 +167,13 @@
 						</div>
 						<p class="intro" style="margin-top: var(--sp-4)">加進下載佇列，不寫入追番清單。適合補單集，或試一部沒打算長期追的。加入後到「儀表板」按開始。</p>
 						<div class="grid">
-							<label class="field span-full">
+							<label class="field span-full" for="manual_link">
 								<span class="field-label">影片連結或 sn</span>
-								<input id="manual_link" type="text" placeholder="https://ani.gamer.com.tw/animeVideo.php?sn=">
+								<input id="manual_link" type="text" placeholder="https://ani.gamer.com.tw/animeVideo.php?sn="
+									autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="manual_link_error">
+								<span id="manual_link_error" class="field-error" hidden></span>
 							</label>
-							<label class="field">
+							<label class="field" for="manual_mode">
 								<span class="field-label">下載模式</span>
 								<select id="manual_mode">
 									<option value="single">single（本集）</option>
@@ -170,7 +182,7 @@
 									<option value="largest-sn">largest-sn（最近上傳）</option>
 								</select>
 							</label>
-							<label class="field">
+							<label class="field" for="manual_resolution">
 								<span class="field-label">下載解析度</span>
 								<select id="manual_resolution">
 									<option value="1080">1080P</option>
@@ -180,9 +192,9 @@
 									<option value="360">360P</option>
 								</select>
 							</label>
-							<label class="field switch span-full">
+							<label class="field switch span-full" for="manual_classify">
 								<span class="field-label">建立番劇資料夾</span>
-								<span class="switch-control"><input id="manual_classify" type="checkbox" checked><span class="slider"></span></span>
+								<span class="switch-control"><input id="manual_classify" type="checkbox" role="switch" checked><span class="slider"></span></span>
 							</label>
 						</div>
 						<div class="actions">
@@ -190,10 +202,28 @@
 						</div>
 					</div>
 				</div>
+
+				<!-- 探索: browse the site's public catalog. Every read is a button
+				     press (anonymous, 3 s apart, cached) — opening this tab only
+				     shows what is already cached. -->
+				<section class="explore" aria-labelledby="exploreHeading">
+					<div class="panel-head">
+						<h2 id="exploreHeading">探索</h2>
+						<span class="note">匿名讀取公開頁面，只在你按下時發出請求，每次間隔 3 秒</span>
+					</div>
+					<div class="explore-views" role="group" aria-label="探索來源">
+						<button type="button" class="btn btn-secondary" data-explore-view="schedule" aria-pressed="true">本季新番</button>
+						<button type="button" class="btn btn-secondary" data-explore-view="popular" aria-pressed="false">熱門榜</button>
+						<button type="button" class="btn btn-secondary" data-explore-view="full" aria-pressed="false">完整目錄（歷年）</button>
+					</div>
+					<p id="explore_status" class="explore-status" role="status"></p>
+					<div id="explore_body" class="explore-body"></div>
+				</section>
 			</section>
 
 			<!-- ====================== Library (db inventory) ====================== -->
-			<section class="panel" id="panel-library" role="tabpanel" aria-labelledby="tab-library">
+			<section class="panel" id="panel-library" aria-labelledby="h-library">
+				<h1 class="sr-only" id="h-library" tabindex="-1">資料庫</h1>
 				<div class="panel-head">
 					<h2>下載紀錄</h2>
 					<span class="note">對照資料庫與硬碟實際檔案</span>
@@ -201,8 +231,10 @@
 				<p class="intro" style="margin-top: var(--sp-4)">重新整理會掃描檔案是否存在（快）；深度驗證會對「已下載」的檔案跑 ffprobe 檢查完整性（慢）。缺檔或不完整者可單集或整部重置／立即重新下載。</p>
 				<div class="inv-actions">
 					<span id="inv_summary" class="inv-summary"></span>
-					<input id="invSearch" type="search" class="inv-sn-input" placeholder="搜尋番名" aria-label="搜尋番名">
-					<label class="log-autoscroll" data-tip="只列出有「缺檔」或「大小可疑」集數的番劇。"><input id="invProblemsOnly" type="checkbox"> 只看有問題</label>
+					<search class="inv-search">
+						<input id="invSearch" type="search" class="inv-sn-input" placeholder="搜尋番名" aria-label="搜尋番名" autocomplete="off">
+						<label class="log-autoscroll" data-tip="只列出有「缺檔」或「大小可疑」集數的番劇。"><input id="invProblemsOnly" type="checkbox"> 只看有問題</label>
+					</search>
 					<button id="invRefreshBtn" type="button" class="btn btn-secondary">重新整理</button>
 					<button id="invVerifyBtn" type="button" class="btn btn-secondary">深度驗證 (ffprobe)</button>
 					<button id="invPurgeBtn" type="button" class="btn btn-danger tip-end"
@@ -212,7 +244,8 @@
 			</section>
 
 			<!-- ====================== Settings ====================== -->
-			<section class="panel" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings">
+			<section class="panel" id="panel-settings" aria-labelledby="h-settings">
+				<h1 class="sr-only" id="h-settings" tabindex="-1">設定</h1>
 
 				<details class="sgroup">
 					<summary class="sgroup-head">
@@ -221,13 +254,13 @@
 					</summary>
 					<div class="sgroup-body">
 						<div class="grid">
-							<label class="field span-full">
+							<label class="field span-full" for="bangumi_dir">
 								<span class="field-label">下載目錄</span>
-								<input id="bangumi_dir" type="text" placeholder="放空則存放於程式所在資料夾 data/bangumi">
+								<input id="bangumi_dir" type="text" placeholder="放空則存放於程式所在資料夾 data/bangumi" autocomplete="off" spellcheck="false" autocapitalize="off">
 							</label>
-							<label class="field span-full">
+							<label class="field span-full" for="temp_dir">
 								<span class="field-label">暫存目錄</span>
-								<input id="temp_dir" type="text" placeholder="放空則存放於程式所在資料夾 data/temp">
+								<input id="temp_dir" type="text" placeholder="放空則存放於程式所在資料夾 data/temp" autocomplete="off" spellcheck="false" autocapitalize="off">
 							</label>
 						</div>
 						<p class="intro" style="margin-bottom:0">暫存目錄建議與下載目錄放在<strong>同一個磁碟</strong>，完成後搬移才會是瞬間。</p>
@@ -241,7 +274,7 @@
 					</summary>
 					<div class="sgroup-body">
 						<div class="grid">
-							<label class="field">
+							<label class="field" for="download_resolution">
 								<span class="field-label">偏好解析度</span>
 								<select id="download_resolution">
 									<option value="1080">1080P</option>
@@ -251,7 +284,7 @@
 									<option value="360">360P</option>
 								</select>
 							</label>
-							<label class="field" data-tip="想要的畫質拿不到時，最低可以接受降到多少。老番（例如 2004 年的作品）本來就只有 720P，設 720 就能正常下載；而 cookie 失效變遊客時只會出現 360P，仍然會被擋下來標記為「已跳過」。設 0 表示不設限。僅在「鎖定解析度」開啟時生效。">
+							<label class="field" data-tip="想要的畫質拿不到時，最低可以接受降到多少。老番（例如 2004 年的作品）本來就只有 720P，設 720 就能正常下載；而 cookie 失效變遊客時只會出現 360P，仍然會被擋下來標記為「已跳過」。設 0 表示不設限。僅在「鎖定解析度」開啟時生效。" for="min_resolution">
 								<span class="field-label">最低可接受畫質</span>
 								<select id="min_resolution">
 									<option value="1080">1080P（最嚴格）</option>
@@ -262,7 +295,7 @@
 									<option value="0">不設限</option>
 								</select>
 							</label>
-							<label class="field">
+							<label class="field" for="default_download_mode">
 								<span class="field-label">預設下載模式</span>
 								<select id="default_download_mode">
 									<option value="latest">latest（最後一集）</option>
@@ -270,61 +303,61 @@
 									<option value="largest-sn">largest-sn（最近上傳）</option>
 								</select>
 							</label>
-							<label class="field">
+							<label class="field" for="check_frequency">
 								<span class="field-label">更新間隔（分鐘）</span>
-								<input id="check_frequency" type="number" min="1" step="1" placeholder="單位分鐘">
+								<input id="check_frequency" type="number" required min="1" step="1" placeholder="單位分鐘">
 							</label>
 
-							<label class="field">
+							<label class="field" for="multi-thread">
 								<span class="field-label">最大並發下載數</span>
-								<input id="multi-thread" type="number" min="1" max="5" step="1" placeholder="1–5">
+								<input id="multi-thread" type="number" required min="1" max="5" step="1" placeholder="1–5">
 							</label>
-							<label class="field">
+							<label class="field" for="multi_downloading_segment">
 								<span class="field-label">最大並發分段數</span>
-								<input id="multi_downloading_segment" type="number" min="1" max="5" step="1" placeholder="1–5">
+								<input id="multi_downloading_segment" type="number" required min="1" max="5" step="1" placeholder="1–5">
 							</label>
-							<label class="field">
+							<label class="field" for="download_cd">
 								<span class="field-label">下載冷卻時間（秒）</span>
-								<input id="download_cd" type="number" min="0" step="1" placeholder="正整數">
+								<input id="download_cd" type="number" required min="0" step="1" placeholder="正整數">
 							</label>
-							<label class="field">
+							<label class="field" for="parse_sn_cd">
 								<span class="field-label">SN 解析冷卻時間（秒）</span>
-								<input id="parse_sn_cd" type="number" min="0" step="1" placeholder="正整數">
+								<input id="parse_sn_cd" type="number" required min="0" step="1" placeholder="正整數">
 							</label>
-							<label class="field" data-tip="連續這麼多個任務失敗（解析失敗、下載沒產出檔案）就自動暫停批次，避免網站改版或 cookie 失效時整晚全速重試。填 0 關閉此保護。">
+							<label class="field" data-tip="連續這麼多個任務失敗（解析失敗、下載沒產出檔案）就自動暫停批次，避免網站改版或 cookie 失效時整晚全速重試。填 0 關閉此保護。" for="auto_pause_after_failures">
 								<span class="field-label">連續失敗自動暫停</span>
-								<input id="auto_pause_after_failures" type="number" min="0" step="1" placeholder="次數，0=關閉">
+								<input id="auto_pause_after_failures" type="number" required min="0" step="1" placeholder="次數，0=關閉">
 							</label>
 
 							<div class="sgroup-divider"></div>
 
-							<label class="field switch">
+							<label class="field switch" for="lock_resolution">
 								<span class="field-label">鎖定解析度</span>
-								<span class="switch-control"><input id="lock_resolution" type="checkbox"><span class="slider"></span></span>
+								<span class="switch-control"><input id="lock_resolution" type="checkbox" role="switch"><span class="slider"></span></span>
 							</label>
-							<label class="field switch">
+							<label class="field switch" for="segment_download_mode">
 								<span class="field-label">分段下載模式</span>
-								<span class="switch-control"><input id="segment_download_mode" type="checkbox"><span class="slider"></span></span>
+								<span class="switch-control"><input id="segment_download_mode" type="checkbox" role="switch"><span class="slider"></span></span>
 							</label>
-							<label class="field switch">
+							<label class="field switch" for="skip_chinese_dub">
 								<span class="field-label">略過中文配音</span>
-								<span class="switch-control"><input id="skip_chinese_dub" type="checkbox"><span class="slider"></span></span>
+								<span class="switch-control"><input id="skip_chinese_dub" type="checkbox" role="switch"><span class="slider"></span></span>
 							</label>
-							<label class="field switch">
+							<label class="field switch" for="danmu">
 								<span class="field-label">下載彈幕</span>
-								<span class="switch-control"><input id="danmu" type="checkbox"><span class="slider"></span></span>
+								<span class="switch-control"><input id="danmu" type="checkbox" role="switch"><span class="slider"></span></span>
 							</label>
-							<label class="field switch">
+							<label class="field switch" for="use_mobile_api">
 								<span class="field-label">模擬手機端解析</span>
-								<span class="switch-control"><input id="use_mobile_api" type="checkbox"><span class="slider"></span></span>
+								<span class="switch-control"><input id="use_mobile_api" type="checkbox" role="switch"><span class="slider"></span></span>
 							</label>
-							<label class="field switch">
+							<label class="field switch" for="classify_bangumi">
 								<span class="field-label">建立番劇資料夾</span>
-								<span class="switch-control"><input id="classify_bangumi" type="checkbox"><span class="slider"></span></span>
+								<span class="switch-control"><input id="classify_bangumi" type="checkbox" role="switch"><span class="slider"></span></span>
 							</label>
-							<label class="field switch span-2" data-tip="開啟後，程式啟動時不會對外發出任何請求（含網站與版本檢查），停在待命狀態，直到你在儀表板按「繼續」或「立即檢查」。">
+							<label class="field switch span-2" data-tip="開啟後，程式啟動時不會對外發出任何請求（含網站與版本檢查），停在待命狀態，直到你在儀表板按「繼續」或「立即檢查」。" for="start_paused">
 								<span class="field-label">啟動時保持離線，等我按下繼續</span>
-								<span class="switch-control"><input id="start_paused" type="checkbox"><span class="slider"></span></span>
+								<span class="switch-control"><input id="start_paused" type="checkbox" role="switch"><span class="slider"></span></span>
 							</label>
 						</div>
 					</div>
@@ -337,21 +370,21 @@
 					</summary>
 					<div class="sgroup-body">
 						<div class="grid">
-							<label class="field switch">
+							<label class="field switch" for="add_bangumi_name_to_video_filename">
 								<span class="field-label">檔名添加番劇名</span>
-								<span class="switch-control"><input id="add_bangumi_name_to_video_filename" type="checkbox"><span class="slider"></span></span>
+								<span class="switch-control"><input id="add_bangumi_name_to_video_filename" type="checkbox" role="switch"><span class="slider"></span></span>
 							</label>
-							<label class="field switch">
+							<label class="field switch" for="add_resolution_to_video_filename">
 								<span class="field-label">檔名添加解析度</span>
-								<span class="switch-control"><input id="add_resolution_to_video_filename" type="checkbox"><span class="slider"></span></span>
+								<span class="switch-control"><input id="add_resolution_to_video_filename" type="checkbox" role="switch"><span class="slider"></span></span>
 							</label>
-							<label class="field">
+							<label class="field" for="customized_video_filename_prefix">
 								<span class="field-label">影片檔名前綴</span>
-								<input id="customized_video_filename_prefix" type="text">
+								<input id="customized_video_filename_prefix" type="text" autocomplete="off" spellcheck="false" autocapitalize="off">
 							</label>
-							<label class="field">
+							<label class="field" for="customized_video_filename_suffix">
 								<span class="field-label">影片檔名後綴</span>
-								<input id="customized_video_filename_suffix" type="text">
+								<input id="customized_video_filename_suffix" type="text" autocomplete="off" spellcheck="false" autocapitalize="off">
 							</label>
 						</div>
 					</div>
@@ -383,18 +416,18 @@
 						</dl>
 
 						<div class="grid">
-							<label class="field span-full">
+							<label class="field span-full" for="cookie_masked">
 								<span class="field-label">目前 Cookie（遮罩顯示）</span>
 								<input id="cookie_masked" type="text" readonly placeholder="尚未設定 cookie">
 							</label>
-							<label class="field span-full">
+							<label class="field span-full" for="cookie_text">
 								<span class="field-label">貼上新的 Cookie 標頭字串</span>
-								<textarea id="cookie_text" rows="5" placeholder="例如：ANIME_SIGN=xxxx; BAHARUNE=yyyy; ..."></textarea>
+								<textarea id="cookie_text" rows="5" placeholder="例如：ANIME_SIGN=xxxx; BAHARUNE=yyyy; ..." autocomplete="off" spellcheck="false" autocapitalize="off"></textarea>
 							</label>
 							<div class="field span-full">
 								<span class="field-label">請求 UA</span>
 								<div class="field-inline">
-									<input id="ua" type="text" placeholder="若有使用 cookie，請與取得 cookie 的瀏覽器保持一致">
+									<input id="ua" type="text" placeholder="若有使用 cookie，請與取得 cookie 的瀏覽器保持一致" autocomplete="off" spellcheck="false" autocapitalize="off">
 									<button id="getUaBtn" type="button" class="btn btn-secondary">取得當前 UA</button>
 								</div>
 							</div>
@@ -414,25 +447,25 @@
 					</summary>
 					<div class="sgroup-body">
 						<div class="grid">
-							<label class="field switch">
+							<label class="field switch" for="check_latest_version">
 								<span class="field-label">啟動時檢查更新</span>
-								<span class="switch-control"><input id="check_latest_version" type="checkbox"><span class="slider"></span></span>
+								<span class="switch-control"><input id="check_latest_version" type="checkbox" role="switch"><span class="slider"></span></span>
 							</label>
-							<label class="field switch">
+							<label class="field switch" for="read_sn_list_when_checking_update">
 								<span class="field-label">每次檢查讀取下載清單</span>
-								<span class="switch-control"><input id="read_sn_list_when_checking_update" type="checkbox"><span class="slider"></span></span>
+								<span class="switch-control"><input id="read_sn_list_when_checking_update" type="checkbox" role="switch"><span class="slider"></span></span>
 							</label>
-							<label class="field switch">
+							<label class="field switch" for="read_config_when_checking_update">
 								<span class="field-label">每次檢查讀取配置</span>
-								<span class="switch-control"><input id="read_config_when_checking_update" type="checkbox"><span class="slider"></span></span>
+								<span class="switch-control"><input id="read_config_when_checking_update" type="checkbox" role="switch"><span class="slider"></span></span>
 							</label>
-							<label class="field switch">
+							<label class="field switch" for="save_logs">
 								<span class="field-label">記錄日誌</span>
-								<span class="switch-control"><input id="save_logs" type="checkbox"><span class="slider"></span></span>
+								<span class="switch-control"><input id="save_logs" type="checkbox" role="switch"><span class="slider"></span></span>
 							</label>
-							<label class="field">
+							<label class="field" for="quantity_of_logs">
 								<span class="field-label">日誌保留份數</span>
-								<input id="quantity_of_logs" type="number" min="1" step="1" placeholder="正整數，每天一個日誌">
+								<input id="quantity_of_logs" type="number" required min="1" step="1" placeholder="正整數，每天一個日誌">
 							</label>
 						</div>
 					</div>
@@ -451,45 +484,20 @@
 			</section>
 		</main>
 
-		<!-- Transient notice (replaces alert() for outcomes needing no acknowledgement) -->
+		<!-- Transient notice (replaces alert() / the old save-result modal for
+		     outcomes needing no acknowledgement). Errors stay until closed. -->
 		<div id="conn_banner" class="conn-banner" role="alert" hidden></div>
-		<div id="toast" class="toast" role="status" aria-live="polite"></div>
+		<div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true">
+			<span class="toast-msg" id="toast_msg"></span>
+			<button type="button" class="toast-close" id="toast_close" aria-label="關閉通知" hidden>&times;</button>
+		</div>
 
-		<!-- Submit-request dialog -->
-		<dialog id="uploadStatus">
+		<!-- Help dialog (was the 使用說明 tab). closedby="any": Esc or a click on
+		     the backdrop closes it; the attribute is ignored where unsupported. -->
+		<dialog id="helpDialog" aria-labelledby="helpDialogTitle" closedby="any">
 			<form method="dialog" class="dialog">
 				<header class="dialog-header">
-					<h4 class="dialog-title">提交結果</h4>
-					<button class="dialog-close" aria-label="關閉">&times;</button>
-				</header>
-				<div class="dialog-body">
-					<div id="uploadOk" style="display:none; text-align:center;">
-						<svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-							<circle cx="12" cy="12" r="10"></circle>
-							<path d="M8 12l3 3 5-6"></path>
-						</svg>
-						<p class="upload-status">配置已成功提交</p>
-					</div>
-					<div id="uploadFailed" style="display:none; text-align:center;">
-						<svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-							<circle cx="12" cy="12" r="10"></circle>
-							<path d="M15 9l-6 6"></path>
-							<path d="M9 9l6 6"></path>
-						</svg>
-						<p class="upload-status">配置提交失敗</p>
-					</div>
-				</div>
-				<footer class="dialog-footer">
-					<button type="submit" class="btn btn-secondary">關閉</button>
-				</footer>
-			</form>
-		</dialog>
-
-		<!-- Help dialog (was the 使用說明 tab) -->
-		<dialog id="helpDialog">
-			<form method="dialog" class="dialog">
-				<header class="dialog-header">
-					<h4 class="dialog-title">使用說明</h4>
+					<h2 class="dialog-title" id="helpDialogTitle">使用說明</h2>
 					<button class="dialog-close" aria-label="關閉">&times;</button>
 				</header>
 				<div class="dialog-body help-body">
@@ -551,7 +559,8 @@
 			</form>
 		</dialog>
 
-		<script src="../static/js/settings_id_list.js"></script>
+		<!-- defer keeps document order: this runs before the module below -->
+		<script src="../static/js/settings_id_list.js" defer></script>
 		<script type="module" src="../static/js/app.js"></script>
 	</body>
 </html>

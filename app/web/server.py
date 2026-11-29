@@ -51,6 +51,7 @@ from core import queue_store
 from core import backup as backup_archive
 from core.logging import err_print
 from app import daemon
+from app import catalog
 from app.daemon import __cui as cui
 from app.daemon import read_db_all, reset_db_status, redownload, cookies
 from app.daemon import delete_db_rows, sns_still_tracked
@@ -108,6 +109,10 @@ def _guard_request():
     if not guard.origin_allowed(request.method, request.headers.get('Origin'),
                                 request.headers.get('Sec-Fetch-Site'), request.host):
         return jsonify({'status': 403, 'error': 'cross-site request refused'}), 403
+    if request.method in guard.SAFE_METHODS and not guard.cross_site_read_allowed(
+            request.headers.get('Sec-Fetch-Site'), request.headers.get('Sec-Fetch-Mode'),
+            request.headers.get('Sec-Fetch-Dest')):
+        return jsonify({'status': 403, 'error': 'cross-site read refused'}), 403
     return None
 
 
@@ -118,7 +123,17 @@ def _security_headers(resp):
     # (script-src etc.) is deliberately NOT set here: pywebview builds its JS
     # bridge with `new Function`, so it needs testing in the real desktop window.
     resp.headers.setdefault('X-Frame-Options', 'DENY')
-    resp.headers.setdefault('Content-Security-Policy', "frame-ancestors 'none'")
+    # The directives below touch neither script nor style nor images, so the
+    # pywebview bridge and the data: SVGs are unaffected: no plugins, no
+    # <base> hijack, forms only submit to this server (form method=dialog
+    # does not navigate, so the dialogs are unaffected).
+    resp.headers.setdefault('Content-Security-Policy',
+                            "frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
+    resp.headers.setdefault('Referrer-Policy', 'strict-origin-when-cross-origin')
+    # the dashboard never needs these device APIs
+    resp.headers.setdefault('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
+    # other sites may not load our responses as subresources
+    resp.headers.setdefault('Cross-Origin-Resource-Policy', 'same-origin')
     return resp
 
 
@@ -298,6 +313,85 @@ def set_sn_list():
     # Saved as typed either way; `warnings` lists the lines the parser will skip
     # or reinterpret (typo'd mode, a URL instead of an sn, a duplicate).
     return jsonify({'status': '200', 'warnings': Config.lint_sn_list(data)})
+
+
+# ============================================================================
+# 探索 (catalog): anonymous, throttled, cached reads of the site's public pages.
+# Every POST below is one button press; GETs never touch the network.
+# Rules: app/catalog.py docstring.
+# ============================================================================
+
+def _catalog_call(fn):
+    try:
+        return jsonify(fn())
+    except catalog.CatalogError as e:
+        return jsonify({'error': str(e)}), 502
+
+
+def _int_or_none(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+@app.route('/catalog/cache', methods=['GET'])
+def catalog_cache():
+    return jsonify(catalog.snapshot())
+
+
+@app.route('/catalog/schedule', methods=['POST'])
+def catalog_schedule():
+    body = request.get_json(silent=True) or {}
+    return _catalog_call(lambda: catalog.schedule(force=bool(body.get('force'))))
+
+
+@app.route('/catalog/list', methods=['POST'])
+def catalog_list():
+    b = request.get_json(silent=True) or {}
+    return _catalog_call(lambda: catalog.anime_list(
+        tags=str(b.get('tags') or ''), category=str(b.get('category') or ''),
+        target=str(b.get('target') or ''), sort=b.get('sort', 2), page=b.get('page', 1),
+        force=bool(b.get('force'))))
+
+
+@app.route('/catalog/meta', methods=['POST'])
+def catalog_meta():
+    b = request.get_json(silent=True) or {}
+    sn, ref_sn = _int_or_none(b.get('sn')), _int_or_none(b.get('ref_sn'))
+    if sn is None and ref_sn is None:
+        return jsonify({'error': '沒有指定 sn'}), 400
+    return _catalog_call(lambda: catalog.meta(sn=sn, ref_sn=ref_sn, force=bool(b.get('force'))))
+
+
+@app.route('/catalog/follow', methods=['POST'])
+def catalog_follow():
+    b = request.get_json(silent=True) or {}
+    sn, ref_sn = _int_or_none(b.get('sn')), _int_or_none(b.get('ref_sn'))
+    if sn is None and ref_sn is None:
+        return jsonify({'error': '沒有指定 sn'}), 400
+
+    def run():
+        video_sn = sn if sn is not None else catalog.resolve_ref(ref_sn)
+        added = catalog.follow(video_sn, str(b.get('name') or ''))
+        return {'sn': video_sn, 'added': added}
+    return _catalog_call(run)
+
+
+@app.route('/catalog/full/start', methods=['POST'])
+def catalog_full_start():
+    return jsonify({'started': catalog.start_full_catalog(), 'job': catalog.full_job_status()})
+
+
+@app.route('/catalog/full/cancel', methods=['POST'])
+def catalog_full_cancel():
+    catalog.cancel_full_catalog()
+    return jsonify({'job': catalog.full_job_status()})
+
+
+@app.route('/catalog/full/status', methods=['GET'])
+def catalog_full_status():
+    return jsonify({'job': catalog.full_job_status()})
 
 
 # ============================================================================

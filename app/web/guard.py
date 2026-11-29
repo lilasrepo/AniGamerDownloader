@@ -78,3 +78,23 @@ def origin_allowed(method, origin, sec_fetch_site, host_header):
     if origin == 'null':
         return False
     return urlsplit(origin).netloc == (host_header or '').strip().lower()
+
+
+def cross_site_read_allowed(sec_fetch_site, sec_fetch_mode, sec_fetch_dest):
+    """Fetch Metadata resource-isolation check for READ requests (GET/HEAD).
+
+    :func:`origin_allowed` lets every read through, because a read changes
+    nothing and the browser already hides a cross-origin reply. This adds
+    defence in depth: another site may still *link* to the dashboard (a
+    top-level navigation), but may not embed or fetch it -- ``<img>``,
+    ``<script>``, ``fetch()``, an ``<iframe>`` -- which keeps e.g. ``/backup``
+    (it carries cookie.txt) out of any cross-site subresource request.
+
+    Missing headers (non-browser clients, older browsers) pass.
+    """
+    site = (sec_fetch_site or '').strip().lower()
+    if site != 'cross-site':
+        return True
+    mode = (sec_fetch_mode or '').strip().lower()
+    dest = (sec_fetch_dest or '').strip().lower()
+    return mode == 'navigate' and dest in ('document', '')

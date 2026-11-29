@@ -5,6 +5,10 @@
    ========================================================================== */
 
 :root {
+	/* Light-only theme: say so, so the UA's own surfaces (scrollbars, form
+	   controls, the date/file pickers) match instead of following a dark OS. */
+	color-scheme: light;
+
 	/* --- surfaces & ink ------------------------------------------------ */
 	--bg: #F7F4EE;
 	--surface: #FDFCF9;
@@ -14,13 +18,16 @@
 	--text: #16130F;
 	--text-2: #46403A;
 	--text-muted: #6E6558;
-	--text-faint: #A39887;
+	--text-faint: #776D5F;       /* 4.6:1 on --bg — still real text, so WCAG AA */
+	--text-on-dark: #F7F4EE;     /* text on the --text-coloured toast / tooltip */
 
 	/* --- lines --------------------------------------------------------- */
-	--rule: #E0D9CC;             /* structural hairline */
-	--rule-soft: #EFEAE0;        /* inner row divider */
-	--line: #D8D0C2;             /* control border */
+	--rule: #E0D9CC;             /* structural hairline (decorative) */
+	--rule-soft: #EFEAE0;        /* inner row divider (decorative) */
+	--line: #958B7C;             /* control border — 3:1 against the surface (WCAG 1.4.11) */
+	--line-soft: #D8D0C2;        /* hover-free border for non-control chrome (kbd) */
 	--track: #E4DDD1;            /* progress track */
+	--switch-off: #958B7C;       /* switch track when off — 3:1, it is the control's only edge */
 
 	/* --- accents ------------------------------------------------------- */
 	--primary: #B4441F;
@@ -30,7 +37,13 @@
 	--danger: #A83A21;
 	--danger-soft: #DDBCB0;
 	--success: #1E6B45;
-	--ring: rgba(180, 68, 31, 0.26);
+	/* focus indicator: solid --primary (5:1 on --bg), drawn as an outline so it
+	   survives Windows forced-colors mode (box-shadow does not) */
+	--focus: var(--primary);
+	--muted-num: #958B7C;        /* de-emphasised stat numerals — 3:1, large text */
+
+	/* --- icons --------------------------------------------------------- */
+	--icon-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M6.5 4l4 4-4 4' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 
 	/* --- type scale ---------------------------------------------------- */
 	--fs-xs: 0.6875rem;          /* 11px  — eyebrow labels, meta */
@@ -71,9 +84,32 @@
 
 *, *::before, *::after { box-sizing: border-box; }
 
+/* No px font-size on the root: rem then follows the user's browser / OS text
+   size setting instead of pinning it to 16px. */
 html {
-	font-size: 16px;
 	-webkit-text-size-adjust: 100%;
+	/* page width no longer jumps when switching between tall and short tabs */
+	scrollbar-gutter: stable;
+	/* keep a focused / scrolled-to element clear of the fixed top bar and the
+	   sticky settings action bar (WCAG 2.4.11) */
+	scroll-padding-top: calc(var(--nav-h) + var(--sp-4));
+	scroll-padding-bottom: 5rem;
+}
+
+/* A modal dialog owns scrolling while it is open. */
+html:has(dialog:modal) { overflow: hidden; }
+
+/* Visually hidden, still read by assistive technology. */
+.sr-only {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	margin: -1px;
+	padding: 0;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+	border: 0;
 }
 
 body {
@@ -134,32 +170,33 @@ code, kbd, pre { font-family: var(--font-mono); }
 	gap: var(--sp-5);
 	min-width: 0;
 	overflow-x: auto;
-	scrollbar-width: none;
+	/* thin, not hidden: on a narrow window the bar scrolls, and a scrollbar
+	   is the only cue that more links are off-screen */
+	scrollbar-width: thin;
 }
-.tabs::-webkit-scrollbar { display: none; }
 
+/* Page-navigation links (not an ARIA tablist): the current page carries
+   aria-current="page", and the styling hangs off that attribute. */
 .tab {
-	appearance: none;
-	background: none;
-	border: 0;
+	display: block;
 	border-bottom: 2px solid transparent;
 	padding: 0 0 0.8rem;
 	margin: 0;
 	font-family: var(--font-display);
 	font-size: var(--fs-md);
 	color: var(--text-faint);
-	cursor: pointer;
 	white-space: nowrap;
+	text-decoration: none;
 	transition: color 0.12s ease, border-color 0.12s ease;
 }
-.tab:hover { color: var(--text-2); }
-.tab.is-active {
+.tab:hover { color: var(--text-2); text-decoration: none; }
+.tab[aria-current="page"] {
 	color: var(--text);
 	font-weight: 600;
 	border-bottom-color: var(--primary);
 }
 .tab:focus-visible {
-	outline: 2px solid var(--ring);
+	outline: 2px solid var(--focus);
 	outline-offset: 3px;
 	border-radius: 2px;
 }
@@ -187,8 +224,8 @@ code, kbd, pre { font-family: var(--font-mono); }
 	cursor: pointer;
 	transition: border-color 0.12s ease, color 0.12s ease;
 }
-.icon-btn:hover { border-color: var(--text-faint); color: var(--text-2); }
-.icon-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.icon-btn:hover { border-color: var(--text-2); color: var(--text-2); }
+.icon-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 /* ==========================================================================
    CONTENT + PANELS
@@ -201,9 +238,12 @@ code, kbd, pre { font-family: var(--font-mono); }
 }
 
 .panel { display: none; }
-.panel.is-active {
-	display: block;
-	animation: panel-fade 0.16s ease-out;
+.panel.is-active { display: block; }
+/* the panel's h1 receives focus on navigation; it is not a control */
+.panel > h1:focus { outline: none; }
+
+@media (prefers-reduced-motion: no-preference) {
+	.panel.is-active { animation: panel-fade 0.16s ease-out; }
 }
 
 @keyframes panel-fade {
@@ -276,7 +316,7 @@ textarea {
 	width: 100%;
 	min-width: 0;
 	padding: 0 0.7rem;
-	height: 2.25rem;
+	min-height: 2.25rem;
 	background: var(--surface);
 	border: 1px solid var(--line);
 	border-radius: var(--radius);
@@ -287,7 +327,6 @@ textarea {
 }
 
 textarea {
-	height: auto;
 	padding: 0.6rem 0.7rem;
 	font-family: var(--font-mono);
 	font-size: var(--fs-base);
@@ -295,18 +334,32 @@ textarea {
 	resize: vertical;
 }
 
-.field input:focus,
-.field select:focus,
-textarea:focus {
-	outline: none;
+.field input:focus-visible,
+.field select:focus-visible,
+textarea:focus-visible {
 	border-color: var(--primary);
-	box-shadow: 0 0 0 3px var(--ring);
+	outline: 2px solid var(--focus);
+	outline-offset: 1px;
+}
+
+.field-error {
+	font-size: var(--fs-sm);
+	color: var(--danger);
+}
+.field-error[hidden] { display: none; }
+
+/* only after the user has touched the field (not on first paint) */
+.field input:user-invalid,
+.inv-sn-input:user-invalid,
+input[aria-invalid="true"] {
+	border-color: var(--danger);
 }
 
 .field select {
 	appearance: none;
 	padding-right: 2rem;
-	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none' stroke='%238C8375' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6.5l4 4 4-4'/%3E%3C/svg%3E");
+	/* caret colour = --text-muted (a data: URI cannot read a custom property) */
+	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none' stroke='%236E6558' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6.5l4 4 4-4'/%3E%3C/svg%3E");
 	background-repeat: no-repeat;
 	background-position: right 0.6rem center;
 	cursor: pointer;
@@ -363,7 +416,7 @@ textarea:focus {
 .slider {
 	position: absolute;
 	inset: 0;
-	background: var(--track);
+	background: var(--switch-off);
 	border-radius: 999px;
 	transition: background 0.15s ease;
 }
@@ -387,7 +440,8 @@ textarea:focus {
 	transform: translateX(1.0625rem);
 }
 .switch-control input[type="checkbox"]:focus-visible + .slider {
-	box-shadow: 0 0 0 3px var(--ring);
+	outline: 2px solid var(--focus);
+	outline-offset: 2px;
 }
 
 /* ==========================================================================
@@ -399,7 +453,7 @@ textarea:focus {
 	align-items: center;
 	justify-content: center;
 	gap: 0.4rem;
-	height: 2.25rem;
+	min-height: 2.25rem;
 	padding: 0 var(--sp-4);
 	background: var(--surface);
 	border: 1px solid var(--line);
@@ -412,11 +466,10 @@ textarea:focus {
 	cursor: pointer;
 	transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
-.btn:hover { border-color: var(--text-faint); }
-.btn:active { transform: translateY(1px); }
-.btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-.btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
-.btn:disabled:hover { border-color: var(--line); }
+.btn:not(:disabled):hover { border-color: var(--text-2); text-decoration: none; }
+.btn:not(:disabled):active { transform: translateY(1px); }
+.btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
 .btn-primary {
 	background: var(--primary);
@@ -424,7 +477,7 @@ textarea:focus {
 	color: var(--primary-text);
 	font-weight: 600;
 }
-.btn-primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
+.btn-primary:not(:disabled):hover { background: var(--primary-hover); border-color: var(--primary-hover); color: var(--primary-text); }
 
 .btn-danger {
 	background: none;
@@ -432,14 +485,14 @@ textarea:focus {
 	color: var(--danger);
 	font-weight: 600;
 }
-.btn-danger:hover { border-color: var(--danger); }
+.btn-danger:not(:disabled):hover { border-color: var(--danger); }
 
 /* secondary / dark are the plain outline button — kept as aliases so the
    JS that swaps btn-primary <-> btn-secondary keeps working. */
 .btn-secondary, .btn-dark { background: var(--surface); }
 
 .btn-sm {
-	height: 1.8125rem;
+	min-height: 1.8125rem;
 	padding: 0 0.7rem;
 	font-size: var(--fs-sm);
 }
@@ -463,7 +516,10 @@ textarea:focus {
 }
 .sgroup:last-of-type { border-bottom: 1px solid var(--rule); }
 
-.sgroup-head {
+/* Shared disclosure head: the settings groups (<summary>) and the library's
+   per-series toggle (<button aria-expanded>) draw the same chevron row. */
+.sgroup-head,
+.inv-series-toggle {
 	display: flex;
 	align-items: center;
 	flex-wrap: wrap;
@@ -474,21 +530,24 @@ textarea:focus {
 }
 .sgroup-head::-webkit-details-marker { display: none; }
 
-.sgroup-head::before {
+.sgroup-head::before,
+.inv-series-toggle::before {
 	content: "";
 	flex: 0 0 auto;
 	width: 0.8125rem;
 	height: 0.8125rem;
 	background-color: var(--text-faint);
-	-webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M6.5 4l4 4-4 4' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
-	mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M6.5 4l4 4-4 4' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+	-webkit-mask: var(--icon-chevron) center / contain no-repeat;
+	mask: var(--icon-chevron) center / contain no-repeat;
 	transition: transform 0.15s ease;
 }
-.sgroup[open] > .sgroup-head::before {
+.sgroup[open] > .sgroup-head::before,
+.inv-series-toggle[aria-expanded="true"]::before {
 	transform: rotate(90deg);
 	background-color: var(--primary);
 }
-.sgroup-head:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.sgroup-head:focus-visible,
+.inv-series-toggle:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 .sgroup-title {
 	font-family: var(--font-display);
@@ -532,7 +591,7 @@ textarea:focus {
 	gap: var(--sp-3);
 	margin-top: var(--sp-5);
 	padding: var(--sp-3) 0;
-	background: linear-gradient(to bottom, rgba(247, 244, 238, 0) 0, var(--bg) 1.25rem);
+	background: linear-gradient(to bottom, transparent 0, var(--bg) 1.25rem);
 	border-top: 1px solid var(--rule);
 }
 .actionbar .hint {
@@ -576,7 +635,7 @@ textarea:focus {
 	display: inline-block;
 	padding: 0.05rem 0.35rem;
 	background: var(--surface-2);
-	border: 1px solid var(--line);
+	border: 1px solid var(--line-soft);
 	border-bottom-width: 2px;
 	border-radius: 3px;
 	font-size: 0.9em;
@@ -589,6 +648,7 @@ textarea:focus {
 	color: var(--text-muted);
 	line-height: 1.75;
 	max-width: 60rem;
+	text-wrap: pretty;
 }
 
 /* format legend under the sn_list editor */
@@ -607,32 +667,57 @@ textarea:focus {
    TOAST (transient notice — no click needed to dismiss)
    ========================================================================== */
 
+/* Top-right, under the top bar: at the bottom it covered the settings action
+   bar's buttons right after a save. `visibility` (not just opacity) takes the
+   faded-out text out of the accessibility tree too. */
 .toast {
 	position: fixed;
 	right: var(--sp-5);
-	bottom: var(--sp-5);
+	top: calc(var(--nav-h) + var(--sp-4));
 	z-index: 70;
-	max-width: min(26rem, calc(100vw - 3rem));
+	display: flex;
+	align-items: flex-start;
+	gap: var(--sp-3);
+	max-width: min(26rem, calc(100% - 3rem));
 	padding: 0.7rem 1rem;
 	background: var(--text);
-	color: #F7F4EE;
+	color: var(--text-on-dark);
 	border-radius: var(--radius);
 	font-size: var(--fs-sm);
 	line-height: 1.6;
 	box-shadow: var(--shadow-lg);
 	opacity: 0;
-	transform: translateY(0.5rem);
+	visibility: hidden;
 	pointer-events: none;
-	transition: opacity 0.16s ease, transform 0.16s ease;
+	transition: opacity 0.16s ease, visibility 0s linear 0.16s;
 }
 .toast.is-shown {
 	opacity: 1;
-	transform: none;
+	visibility: visible;
+	pointer-events: auto;
+	transition: opacity 0.16s ease;
 }
 .toast.is-error {
 	background: var(--danger);
 	color: #FFFFFF;
 }
+.toast-msg { flex: 1 1 auto; min-width: 0; text-wrap: pretty; }
+/* errors stay until dismissed, so they need a way out */
+.toast-close {
+	flex: 0 0 auto;
+	min-width: 1.5rem;
+	min-height: 1.5rem;
+	margin: -0.15rem -0.4rem 0 0;
+	padding: 0;
+	background: none;
+	border: 0;
+	color: inherit;
+	font-size: 1.1rem;
+	line-height: 1;
+	cursor: pointer;
+}
+.toast-close[hidden] { display: none; }
+.toast-close:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
 
 /* ==========================================================================
    CONNECTION BANNER (the poll stopped getting answers — stays until it recovers)
@@ -644,7 +729,7 @@ textarea:focus {
 	bottom: var(--sp-5);
 	transform: translateX(-50%);
 	z-index: 69;
-	max-width: min(40rem, calc(100vw - 3rem));
+	max-width: min(40rem, calc(100% - 3rem));
 	padding: 0.7rem 1rem;
 	background: var(--danger);
 	color: #FFFFFF;
@@ -666,8 +751,9 @@ dialog {
 	background: var(--bg);
 	color: var(--text);
 	box-shadow: var(--shadow-lg);
-	max-width: min(46rem, calc(100vw - 2rem));
+	max-width: min(46rem, calc(100% - 2rem));
 	width: 100%;
+	overscroll-behavior: contain;
 }
 dialog::backdrop { background: rgba(22, 19, 15, 0.42); }
 
@@ -688,20 +774,26 @@ dialog::backdrop { background: rgba(22, 19, 15, 0.42); }
 	font-family: var(--font-display);
 	font-size: var(--fs-lg);
 	font-weight: 600;
+	text-wrap: balance;
 }
 
 .dialog-close {
 	appearance: none;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 2rem;
+	min-height: 2rem;
 	background: none;
 	border: 0;
-	padding: 0 0.25rem;
+	padding: 0;
 	font-size: 1.4rem;
 	line-height: 1;
-	color: var(--text-faint);
+	color: var(--text-muted);
 	cursor: pointer;
 }
 .dialog-close:hover { color: var(--text); }
-.dialog-close:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.dialog-close:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 .dialog-body { padding: var(--sp-5); }
 
@@ -713,20 +805,12 @@ dialog::backdrop { background: rgba(22, 19, 15, 0.42); }
 	border-top: 1px solid var(--rule);
 }
 
-/* result dialog icons */
-#uploadOk svg { stroke: var(--success); }
-#uploadFailed svg { stroke: var(--danger); }
-.upload-status {
-	margin: var(--sp-3) 0 0;
-	font-size: var(--fs-md);
-	font-weight: 600;
-}
-
 /* help dialog: taller, scrollable */
-#helpDialog { max-width: min(52rem, calc(100vw - 2rem)); }
+#helpDialog { max-width: min(52rem, calc(100% - 2rem)); }
 #helpDialog .dialog-body {
-	max-height: min(72vh, 44rem);
+	max-height: min(72dvh, 44rem);
 	overflow-y: auto;
+	overscroll-behavior: contain;
 }
 
 .help-body h3 {
@@ -736,6 +820,7 @@ dialog::backdrop { background: rgba(22, 19, 15, 0.42); }
 	font-family: var(--font-display);
 	font-size: var(--fs-lg);
 	font-weight: 600;
+	text-wrap: balance;
 }
 .help-body > h3:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
 
@@ -744,6 +829,7 @@ dialog::backdrop { background: rgba(22, 19, 15, 0.42); }
 	font-size: var(--fs-sm);
 	color: var(--text-muted);
 	line-height: 1.8;
+	text-wrap: pretty;
 }
 
 .help-list {
@@ -752,6 +838,7 @@ dialog::backdrop { background: rgba(22, 19, 15, 0.42); }
 	font-size: var(--fs-sm);
 	color: var(--text-muted);
 	line-height: 1.8;
+	text-wrap: pretty;
 }
 .help-list li { margin-bottom: 0.3rem; }
 
@@ -777,7 +864,7 @@ dialog::backdrop { background: rgba(22, 19, 15, 0.42); }
 	line-height: 0.92;
 	letter-spacing: -0.025em;
 }
-.stat-num.is-muted { color: #B0A99C; }
+.stat-num.is-muted { color: var(--muted-num); }
 .stat-label {
 	display: block;
 	margin-top: 0.65rem;
@@ -840,7 +927,7 @@ dialog::backdrop { background: rgba(22, 19, 15, 0.42); }
 
 .inv-sn-input {
 	width: 8rem;
-	height: 2.25rem;
+	min-height: 2.25rem;
 	padding: 0 0.6rem;
 	background: var(--surface);
 	border: 1px solid var(--line);
@@ -849,10 +936,10 @@ dialog::backdrop { background: rgba(22, 19, 15, 0.42); }
 	font-size: var(--fs-sm);
 	color: var(--text);
 }
-.inv-sn-input:focus {
-	outline: none;
+.inv-sn-input:focus-visible {
 	border-color: var(--primary);
-	box-shadow: 0 0 0 3px var(--ring);
+	outline: 2px solid var(--focus);
+	outline-offset: 1px;
 }
 
 /* ==========================================================================
@@ -913,7 +1000,7 @@ dialog::backdrop { background: rgba(22, 19, 15, 0.42); }
 	gap: var(--sp-2) var(--sp-3);
 	margin-bottom: var(--sp-1);
 }
-.block-head h3 {
+.block-head h2 {
 	margin: 0;
 	font-family: var(--font-display);
 	font-size: 0.9375rem;
@@ -960,19 +1047,23 @@ dialog::backdrop { background: rgba(22, 19, 15, 0.42); }
 	color: var(--text-muted);
 }
 
+/* native <progress>, restyled to the 3px hairline bar */
 .progress {
-	position: relative;
+	appearance: none;
+	display: block;
+	width: 100%;
 	height: 3px;
 	margin-top: var(--sp-3);
+	border: 0;
 	background: var(--track);
+	color: var(--primary);
 }
-
-.progress-bar {
-	height: 100%;
-	width: 0;
+.progress::-webkit-progress-bar { background: var(--track); }
+.progress::-webkit-progress-value {
 	background: var(--primary);
 	transition: width 0.25s ease;
 }
+.progress::-moz-progress-bar { background: var(--primary); }
 
 .progress-text {
 	display: block;
@@ -1001,6 +1092,14 @@ dialog::backdrop { background: rgba(22, 19, 15, 0.42); }
    ========================================================================== */
 
 .block-head-spacer { flex: 1 1 auto; }
+
+/* task + queue rows are real lists (<ul>/<li>) — reset the list chrome */
+.queue-list,
+.task-list {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
 
 .queue-list {
 	display: flex;
@@ -1077,7 +1176,7 @@ dialog::backdrop { background: rgba(22, 19, 15, 0.42); }
 	gap: var(--sp-3);
 	margin-bottom: var(--sp-1);
 }
-.log-head h3 {
+.log-head h2 {
 	margin: 0;
 	font-family: var(--font-display);
 	font-size: 0.9375rem;
@@ -1106,6 +1205,7 @@ dialog::backdrop { background: rgba(22, 19, 15, 0.42); }
 	padding-top: var(--sp-3);
 	height: 24rem;
 	overflow: auto;
+	overscroll-behavior: contain;
 	font-size: var(--fs-xs);
 	line-height: 2.1;
 	color: var(--text-muted);
@@ -1126,6 +1226,7 @@ dialog::backdrop { background: rgba(22, 19, 15, 0.42); }
 	word-break: break-all;
 	max-height: 24rem;
 	overflow: auto;
+	overscroll-behavior: contain;
 }
 
 /* ==========================================================================
@@ -1168,8 +1269,14 @@ dialog::backdrop { background: rgba(22, 19, 15, 0.42); }
 	transition: opacity 0.12s ease;
 }
 
+/* The bubble is visual only: `/ ""` gives the generated text an empty
+   alternative, so it is NOT folded into the trigger's accessible name. Screen
+   readers get the same text through aria-describedby, wired up in app.js
+   (initTooltips). The first declaration is the fallback for engines without
+   the alt-text syntax. */
 [data-tip]::before {
 	content: attr(data-tip);
+	content: attr(data-tip) / "";
 	position: absolute;
 	bottom: calc(100% + 0.5rem);
 	left: 50%;
@@ -1179,7 +1286,7 @@ dialog::backdrop { background: rgba(22, 19, 15, 0.42); }
 	max-width: 22rem;
 	padding: 0.55rem 0.7rem;
 	background: var(--text);
-	color: #F7F4EE;
+	color: var(--text-on-dark);
 	border-radius: var(--radius);
 	font-family: var(--font-sans);
 	font-size: var(--fs-xs);
@@ -1201,10 +1308,31 @@ dialog::backdrop { background: rgba(22, 19, 15, 0.42); }
 	border-top-color: var(--text);
 }
 
+/* :focus-within — a tip on a <label> shows while its control has focus
+   (a label itself never matches :focus-visible). */
 [data-tip]:hover::before,
 [data-tip]:hover::after,
 [data-tip]:focus-visible::before,
-[data-tip]:focus-visible::after { opacity: 1; }
+[data-tip]:focus-visible::after,
+[data-tip]:has(:focus-visible)::before,
+[data-tip]:has(:focus-visible)::after { opacity: 1; }
+
+/* Esc hides every bubble until the pointer moves or focus changes (WCAG 1.4.13). */
+.tips-dismissed [data-tip]::before,
+.tips-dismissed [data-tip]::after { opacity: 0 !important; }
+
+/* Triggers near the top of the window (the top bar): open downward, or the
+   bubble is cut off by the window edge. */
+[data-tip].tip-below::before {
+	bottom: auto;
+	top: calc(100% + 0.5rem);
+}
+[data-tip].tip-below::after {
+	bottom: auto;
+	top: calc(100% + 0.15rem);
+	border-top-color: transparent;
+	border-bottom-color: var(--text);
+}
 
 /* For triggers sitting near the right edge: anchor the bubble to the element's
    right edge so it opens inward instead of being clipped by body overflow-x. */
@@ -1232,6 +1360,17 @@ dialog::backdrop { background: rgba(22, 19, 15, 0.42); }
 }
 .inv-actions .inv-sn-input { width: 13rem; font-family: var(--font-sans); }
 
+/* <search> landmark around the filter controls; lays out inline in the row */
+.inv-search {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--sp-2);
+}
+
+/* the table stacks on the LIST's width, not the viewport's */
+#inventory_list { container-type: inline-size; }
+
 .inv-summary {
 	margin-right: auto;
 	font-size: var(--fs-sm);
@@ -1240,33 +1379,31 @@ dialog::backdrop { background: rgba(22, 19, 15, 0.42); }
 
 .inv-series {
 	border-top: 1px solid var(--rule);
+	/* long databases: skip layout/paint for series far off-screen */
+	content-visibility: auto;
+	contain-intrinsic-size: auto 3.75rem;
 }
 .inv-series:last-child { border-bottom: 1px solid var(--rule); }
 
+/* Head row = disclosure button (chevron + name + meta) beside the action
+   buttons. The buttons used to sit inside <summary>, which may not contain
+   interactive content. */
 .inv-series-head {
 	display: flex;
 	align-items: center;
 	flex-wrap: wrap;
 	gap: var(--sp-2) var(--sp-4);
-	padding: var(--sp-4) 0;
-	cursor: pointer;
-	list-style: none;
 }
-.inv-series-head::-webkit-details-marker { display: none; }
 
-.inv-series-head::before {
-	content: "";
-	flex: 0 0 auto;
-	width: 0.8125rem;
-	height: 0.8125rem;
-	background-color: var(--text-faint);
-	-webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M6.5 4l4 4-4 4' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
-	mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M6.5 4l4 4-4 4' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
-	transition: transform 0.15s ease;
-}
-.inv-series[open] > .inv-series-head::before {
-	transform: rotate(90deg);
-	background-color: var(--primary);
+.inv-series-toggle {
+	flex: 1 1 18rem;
+	min-width: 0;
+	margin: 0;
+	background: none;
+	border: 0;
+	color: inherit;
+	font: inherit;
+	text-align: left;
 }
 
 .inv-series-name {
@@ -1296,19 +1433,27 @@ dialog::backdrop { background: rgba(22, 19, 15, 0.42); }
 	background: var(--surface);
 	border: 1px solid var(--rule);
 	border-radius: var(--radius-lg);
-	overflow: hidden;
+	overflow: clip;
 	font-size: var(--fs-sm);
 }
 
+.inv-table th,
 .inv-table td {
 	padding: 0.35rem 0.75rem;
 	border-bottom: 1px solid var(--rule-soft);
 	vertical-align: middle;
+	text-align: left;
 }
-.inv-table tr:last-child td { border-bottom: 0; }
-.inv-table td:first-child { white-space: nowrap; }
+.inv-table thead th {
+	font-size: var(--fs-xs);
+	font-weight: 600;
+	color: var(--text-muted);
+	border-bottom-color: var(--rule);
+}
+.inv-table tbody th { font-weight: 400; white-space: nowrap; }
+.inv-table tbody tr:last-child > * { border-bottom: 0; }
 /* long series run to 50+ rows — a hover band keeps the eye on one episode */
-.inv-table tr:hover td { background: var(--surface-accent); }
+.inv-table tbody tr:hover > * { background: var(--surface-accent); }
 
 .inv-size {
 	font-family: var(--font-mono);
@@ -1321,6 +1466,86 @@ dialog::backdrop { background: rgba(22, 19, 15, 0.42); }
 	display: flex;
 	gap: var(--sp-2);
 	justify-content: flex-end;
+}
+
+/* ==========================================================================
+   探索 (catalog browser on the 片單 tab)
+   ========================================================================== */
+
+.explore { margin-top: var(--sp-7); container-type: inline-size; }
+
+.explore-views {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--sp-2);
+	margin-top: var(--sp-4);
+}
+.explore-views .btn[aria-pressed="true"] {
+	background: var(--primary);
+	border-color: var(--primary);
+	color: var(--primary-text);
+	font-weight: 600;
+}
+
+.explore-status {
+	min-height: 1.5em;
+	margin: var(--sp-3) 0 0;
+	font-size: var(--fs-sm);
+	color: var(--text-muted);
+}
+
+.explore-bar,
+.explore-filters {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-end;
+	gap: var(--sp-2) var(--sp-3);
+	margin: var(--sp-3) 0;
+}
+.explore-bar { align-items: center; }
+.explore-bar .meta,
+.explore-body > .meta {
+	font-size: var(--fs-sm);
+	color: var(--text-muted);
+}
+.explore-filter { min-width: 9rem; }
+.explore-progress { width: 12rem; margin-top: 0; }
+
+.explore-day-head {
+	display: flex;
+	align-items: baseline;
+	gap: var(--sp-3);
+	margin: var(--sp-5) 0 var(--sp-2);
+}
+.explore-day-head h3 {
+	margin: 0;
+	font-family: var(--font-display);
+	font-size: var(--fs-lg);
+	font-weight: 600;
+}
+.explore-day-head .meta { font-size: var(--fs-sm); color: var(--text-muted); }
+.explore-day-head .btn { margin-left: auto; }
+
+/* fixed layout: every day's table lines up with the next one */
+.explore-table { table-layout: fixed; }
+.explore-table thead th:not(:first-child) { width: 6.5rem; }
+.explore-table thead th:nth-last-child(2) { width: 11rem; }
+.explore-table thead th:last-child { width: 7rem; }
+.explore-table tbody th { white-space: normal; font-weight: 600; overflow-wrap: anywhere; }
+.explore-rating { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.explore-actions { text-align: right; white-space: nowrap; }
+.explore-tracked { font-size: var(--fs-sm); color: var(--success); font-weight: 600; }
+
+@container (max-width: 52rem) {
+	.explore-table, .explore-table tbody, .explore-table tr, .explore-table th, .explore-table td { display: block; width: 100%; }
+	.explore-table thead { display: none; }
+	.explore-table tbody tr { border-bottom: 1px solid var(--rule-soft); padding: 0.4rem 0; }
+	.explore-table tbody th, .explore-table td { border-bottom: 0; padding: 0.2rem 0.75rem; text-align: left; }
+	.explore-table td[data-label]::before {
+		content: attr(data-label) "：";
+		content: attr(data-label) "：" / "";
+		color: var(--text-muted);
+	}
 }
 
 /* ==========================================================================
@@ -1351,11 +1576,23 @@ dialog::backdrop { background: rgba(22, 19, 15, 0.42); }
 	.brand { display: none; }
 	.statband { gap: var(--sp-4) var(--sp-5); }
 	.status-cluster { width: 100%; }
+}
+
+/* Stacked "card" rows when the LIST is narrow. The header row is hidden, so
+   each cell re-states its column name (data-label, set by app.js). The label
+   is visual only (`/ ""`): screen readers still have the real <th> headers. */
+@container (max-width: 52rem) {
 	.inv-series-actions { margin-left: 0; width: 100%; }
-	.inv-table, .inv-table tbody, .inv-table tr, .inv-table td { display: block; width: 100%; }
-	.inv-table tr { border-bottom: 1px solid var(--rule-soft); padding: 0.4rem 0; }
-	.inv-table tr:last-child { border-bottom: 0; }
-	.inv-table td { border-bottom: 0; padding: 0.2rem 0.75rem; }
+	.inv-table, .inv-table tbody, .inv-table tr, .inv-table th, .inv-table td { display: block; width: 100%; }
+	.inv-table thead { display: none; }
+	.inv-table tbody tr { border-bottom: 1px solid var(--rule-soft); padding: 0.4rem 0; }
+	.inv-table tbody tr:last-child { border-bottom: 0; }
+	.inv-table tbody th, .inv-table td { border-bottom: 0; padding: 0.2rem 0.75rem; }
+	.inv-table td[data-label]::before {
+		content: attr(data-label) "：";
+		content: attr(data-label) "：" / "";
+		color: var(--text-muted);
+	}
 	.inv-row-actions { justify-content: flex-start; flex-wrap: wrap; }
 }
 
@@ -1367,4 +1604,33 @@ dialog::backdrop { background: rgba(22, 19, 15, 0.42); }
 	.field-inline { flex-wrap: wrap; }
 	.field-inline .btn { width: 100%; }
 	[data-tip]::before { max-width: min(18rem, calc(100vw - 3rem)); }
+}
+
+/* ==========================================================================
+   USER PREFERENCES
+   ========================================================================== */
+
+/* Reduced motion: no sliding, no animated bar growth. Colour/opacity fades
+   are short and stay. */
+@media (prefers-reduced-motion: reduce) {
+	.progress::-webkit-progress-value { transition: none; }
+	.slider, .slider::before,
+	.sgroup-head::before, .inv-series-toggle::before { transition: none; }
+	.btn:not(:disabled):active { transform: none; }
+}
+
+/* Windows High Contrast / forced colors: backgrounds are replaced by the
+   system palette, so anything drawn only with a background (switch track and
+   thumb, progress bar) needs a system colour or a border to stay visible. */
+@media (forced-colors: active) {
+	.slider { border: 1px solid CanvasText; background: Canvas; }
+	.slider::before { background: CanvasText; top: 2px; left: 2px; }
+	.switch-control input[type="checkbox"]:checked + .slider { background: Highlight; border-color: Highlight; }
+	.switch-control input[type="checkbox"]:checked + .slider::before { background: HighlightText; }
+	.progress { border: 1px solid CanvasText; height: 5px; }
+	.progress::-webkit-progress-bar { background: Canvas; }
+	.progress::-webkit-progress-value { background: Highlight; }
+	.progress::-moz-progress-bar { background: Highlight; }
+	.badge::before { forced-color-adjust: none; background: CanvasText; }
+	.tab[aria-current="page"] { border-bottom-color: Highlight; }
 }
