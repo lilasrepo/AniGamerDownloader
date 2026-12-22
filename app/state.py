@@ -87,8 +87,10 @@ class AppState:
         # 'user'    -- the operator pressed 暫停
         # 'failures'-- the auto-pause guard tripped after N consecutive failures
         # 'disk'    -- not enough free space to start another download
+        # 'account' -- the site serves this session low quality only (guest / no VIP)
         self.pause_reason = ''
-        self.pause_detail = ''              # extra text for the reason (currently only 'disk')
+        self.pause_detail = ''              # extra text for the reason ('disk' / 'account')
+        self.account_stops = 0              # how often a download was refused for 'account'
         self.consecutive_failures = 0
         self.last_failure = ''              # short human-readable reason for the most recent failure
         self.failure_locker = threading.Lock()
@@ -149,7 +151,7 @@ class AppState:
             self.last_failure = ''
 
     def pause(self, reason, detail=''):
-        """Pause the batch for ``reason`` ('user' / 'startup' / 'disk'); the failure streak is kept."""
+        """Pause the batch for ``reason`` ('user' / 'startup' / 'disk' / 'account'); the failure streak is kept."""
         with self.failure_locker:
             self.batch_download_paused = True
             self.pause_reason = reason

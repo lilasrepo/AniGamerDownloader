@@ -55,6 +55,10 @@ class DownloadResult:
     # Highest resolution the site actually offered, so the caller can record the
     # real ceiling instead of a bare 0.
     available: int = 0
+    # The quality floor was missed because of the ACCOUNT (dead cookie -> guest,
+    # or no VIP), not the title. Never ``permanent``: the episode stays pending,
+    # and callers stop the run, since every other episode would end the same way.
+    account_problem: bool = False
 
 
 @dataclass

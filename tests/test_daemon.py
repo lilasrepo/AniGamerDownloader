@@ -9,6 +9,7 @@ scratch directory first. The site is never contacted: ``build_anime`` is replace
 import logging
 import os
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -180,6 +181,56 @@ class DiskSpace(DaemonCase):
         self.assertEqual(daemon.redownload(1), 'blocked')
         daemon.settings['min_free_space_gb'] = 0
         self.assertEqual(daemon.redownload(1), 'ok')
+
+
+class LoginExpired(DaemonCase):
+    def setUp(self):
+        super().setUp()
+        self.site(lambda sn: FakeAnime(sn, lambda a: DownloadResult('', 0, 0, False, 'guest', account_problem=True)))
+
+    def assert_paused_after(self, requests):
+        self.assertEqual(self.requests, requests)
+        self.assertEqual((daemon.state.pause_reason, daemon.state.pause_detail), ('account', 'guest'))
+        self.assertEqual(self.outcomes(), [(sn, 'failed') for sn in requests])
+
+    def test_batch_stops_and_every_row_stays_pending(self):
+        self.run_workers([1])
+        self.assert_paused_after([1])
+        self.run_workers([2, 3])
+        self.assert_paused_after([1])
+        self.assertEqual({r['sn']: r['status'] for r in daemon.read_db_all()}, {1: 0, 2: 0, 3: 0})
+        self.assertEqual(daemon.state.consecutive_failures, 0)
+        self.assert_idle()
+
+    def test_queue_goes_back_to_staged(self):
+        daemon.state.pause('startup')
+        daemon.insert_db(FakeAnime(1))
+        store = server.queue_store.store
+        store.clear()
+        self.addCleanup(store.clear)
+        for kind in ('db', 'manual'):
+            self.requests.clear()
+            daemon.state.history.clear()
+            store.add([{'kind': kind, 'sn': sn, 'title': 'T', 'options': {'mode': 'single', 'resolution': '1080'}}
+                       for sn in (1, 2)])
+            server._dispatch_queue_items(store.take(None))
+            deadline = time.time() + 10
+            while len(store.list()) < 2 and time.time() < deadline:
+                time.sleep(0.05)
+            self.assertEqual([i['sn'] for i in store.list()], [1, 2])
+            self.assert_paused_after([1])
+            store.clear()
+        self.assertEqual(daemon.read_db(1)['status'], 0)
+        self.assert_idle()
+
+    def test_one_off_all_stops_at_the_first_episode(self):
+        episodes = {str(i): i for i in range(1, 5)}
+        self.site(lambda sn: FakeAnime(sn, lambda a: DownloadResult('', 0, 0, False, 'guest', account_problem=True),
+                                       episodes))
+        with self.assertRaises(SystemExit):
+            server.cui(1, '1080', 'all', 1, [], realtime_show=False, standalone=False)
+        self.assertEqual(len(self.outcomes()), 1)
+        self.assertEqual(daemon.state.pause_reason, 'account')
 
 
 class Cancel(DaemonCase):

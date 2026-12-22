@@ -631,10 +631,15 @@ def _dispatch_queue_items(items):
             # standalone=False: share the daemon's limiter instead of replacing it.
             # __cui always leaves through sys.exit; run_items turns that into an
             # outcome, so the return below is never reached.
+            stops = state.account_stops
             try:
                 cui(sn, o.get('resolution'), o.get('mode'), o.get('thread'), [],
                     classify=o.get('classify', True), realtime_show=False,
                     cui_danmu=o.get('danmu', False), standalone=False)
+            except SystemExit:
+                if state.account_stops != stops:
+                    return queue_store.OUTCOME_BLOCKED  # the items after it would fail the same way
+                raise
             finally:
                 state.clear_cancel(sn)
             return queue_store.OUTCOME_NEUTRAL

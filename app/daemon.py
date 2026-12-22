@@ -231,6 +231,21 @@ def pause_for_disk(problem):
         notify.send(settings['desktop_notify'], 'problem', '磁碟空間不足，已暫停', problem)
 
 
+def pause_for_account(problem):
+    """The session only gets low quality: stop everything until the operator logs in.
+
+    Overrides an existing pause reason, so the dashboard says what to fix. Call it
+    BEFORE releasing the limiter: the next worker must already see the pause.
+    """
+    first = state.pause_reason != 'account'
+    state.account_stops += 1
+    state.pause('account', problem)
+    if first:
+        err_print(0, '自動暫停', problem + '. 請到「設定」重新登入, 再按「繼續」', no_sn=True, status=1)
+        if state.history is not None:
+            notify.send(settings['desktop_notify'], 'problem', '需要重新登入，已暫停', problem)
+
+
 def _exception_reason(e):
     # the engine reports parse failures through sys.exit(1)
     if isinstance(e, SystemExit):
@@ -580,6 +595,12 @@ def redownload(sn):
             anime.video_size = 0
 
         if anime.video_size < 5:
+            if result is not None and getattr(result, 'account_problem', False):
+                state.tasks_progress_rate.pop(sn, None)
+                record_outcome(sn, 'failed', anime.get_title(), result.error)
+                pause_for_account(result.error)
+                state.thread_limiter.release()
+                return OUTCOME_BLOCKED
             state.thread_limiter.release()
             if sn in state.tasks_progress_rate.keys():
                 del state.tasks_progress_rate[sn]
@@ -717,6 +738,12 @@ def worker(sn, sn_info, realtime_show_file_size=False):
         anime.video_size = 0
 
     if anime.video_size < 5:
+        if result is not None and getattr(result, 'account_problem', False):
+            # the row stays pending; the next scan after 繼續 picks it up again
+            state.tasks_progress_rate.pop(int(sn), None)
+            record_outcome(sn, 'failed', anime.get_title(), result.error)
+            pause_for_account(result.error)
+            drop()
         permanent = result is not None and getattr(result, 'permanent', False)
         if not permanent:
             note_task_failure('sn=' + str(sn) + ' 下載未產出檔案')
@@ -893,9 +920,10 @@ class _EpisodeBatch:
         self.sn = sn
         self.limit = limit
         self.streak = 0
+        self.halted = False     # account problem: no further episode can work
 
     def stopped(self):
-        return self.cancelled() or bool(self.limit and self.streak >= self.limit)
+        return self.halted or self.cancelled() or bool(self.limit and self.streak >= self.limit)
 
     def cancelled(self):
         # `recorded` = the still-waiting row of the whole task was cancelled. The
@@ -969,6 +997,15 @@ def __download_only(sn, dl_resolution='', dl_save_dir='', realtime_show_file_siz
         err_print(sn, '下載異常', '異常詳情:\n'+traceback.format_exc(), status=1, display=False)
         anime.video_size = 0
         dl_result = None
+
+    if dl_result is not None and getattr(dl_result, 'account_problem', False):
+        state.tasks_progress_rate.pop(int(sn), None)
+        record_outcome(sn, 'failed', anime.get_title(), dl_result.error, retry)
+        pause_for_account(dl_result.error)
+        if batch:
+            batch.halted = True
+        state.thread_limiter.release()
+        return False
 
     if dl_result is not None and getattr(dl_result, 'permanent', False):
         # Retrying cannot change the available resolutions -- bail out immediately
@@ -1440,6 +1477,8 @@ def _pause_message():
         return '待命中 (啟動時不自動連線), 按「繼續」或「立即檢查」開始'
     if state.pause_reason == 'disk':
         return '已自動暫停: ' + state.pause_detail + '. 清出空間後按「繼續」'
+    if state.pause_reason == 'account':
+        return '已自動暫停: ' + state.pause_detail + '. 請到「設定」重新登入, 再按「繼續」'
     if state.pause_reason == 'failures':
         detail = ' 最後一次失敗: ' + state.last_failure if state.last_failure else ''
         return ('已自動暫停: 連續 ' + str(state.consecutive_failures) + ' 個任務失敗, 停止繼續請求以免加重異常.'

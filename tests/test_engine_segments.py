@@ -93,6 +93,24 @@ class Segments(unittest.TestCase):
         self.assertEqual(len(self.done), reported)
         self.assertEqual([f for _, _, files in os.walk(os.path.join(self.dir, 'tmp')) for f in files], [])
 
+    def low_quality(self, vip, cookies):
+        self.a._m3u8_dict = {'360': 'https://x/list.m3u8'}
+        self.a._settings.update({'lock_resolution': True, 'min_resolution': 720})
+        self.a._vip, self.a._cookies = vip, cookies
+        r = self.a.download('1080')
+        self.assertEqual((r.ok, r.available, self.fetched), (False, 360, []))
+        return r
+
+    def test_low_quality_is_final_only_for_a_vip_session(self):
+        r = self.low_quality(True, {'BAHAID': 'x', 'BAHARUNE': 'x'})
+        self.assertEqual((r.permanent, r.account_problem), (True, False))
+        r = self.low_quality(False, {'nologinuser': 'x'})
+        self.assertEqual((r.permanent, r.account_problem), (False, True))
+        self.assertIn('登入已失效', r.error)
+        r = self.low_quality(False, {'BAHAID': 'x', 'BAHARUNE': 'x'})
+        self.assertEqual((r.permanent, r.account_problem), (False, True))
+        self.assertIn('不是 VIP', r.error)
+
 
 if __name__ == '__main__':
     unittest.main()

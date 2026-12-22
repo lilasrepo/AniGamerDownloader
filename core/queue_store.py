@@ -306,7 +306,7 @@ OUTCOME_OK = 'ok'            # the item downloaded: clears the failure streak
 OUTCOME_FAILED = 'failed'    # parse / download failure: counts toward the streak
 OUTCOME_NEUTRAL = 'neutral'  # says nothing about the site (duplicate request,
                              # permanent quality skip, or an outcome we cannot see)
-OUTCOME_BLOCKED = 'blocked'  # could not start (disk full): this item and the rest go back
+OUTCOME_BLOCKED = 'blocked'  # cannot go on (disk full, login expired): this item and the rest go back
 
 
 def run_items(items, run_one, pending, failure_limit=0, requeue=None, logger=None, on_done=None):
@@ -326,7 +326,7 @@ def run_items(items, run_one, pending, failure_limit=0, requeue=None, logger=Non
     The items that never ran are handed to ``requeue`` so the operator can start
     them again later -- they go back to being staged, nothing restarts by itself.
     ``failure_limit`` < 1 disables the guard. ``OUTCOME_BLOCKED`` stops the run at
-    once and hands back the current item as well: nothing was requested for it.
+    once and hands back the current item as well: it has not been downloaded.
 
     ``on_done(item)`` is called once for every item that was RUN, whatever its
     outcome (the store uses it to forget the started item). Items handed to

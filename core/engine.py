@@ -107,6 +107,7 @@ class AnimeDownloader:
         self._should_cancel = should_cancel or (lambda: False)
         self._cancel_seen = False   # latched: the caller clears its flag once the task has ended
         self._fail_reason = ''
+        self._vip = None            # token.php's answer for this session; None = not asked yet
         self._cookie_store = cookies
         self._cookies = cookies.read()
         self._paths = paths
@@ -683,6 +684,7 @@ class AnimeDownloader:
                       'API 可能改版. 原始回應已存: ' + (diag_path or '(寫入失敗)'), status=1)
             sys.exit(1)
 
+        self._vip = bool(user_info['vip'])
         if not user_info['vip']:
             # if the user is not VIP, then wait for the ad (20s)
             # 20200513 site update: minimum ad refresh time increased from 8s to 20s https://github.com/miyouzi/aniGamerPlus/issues/41
@@ -1207,6 +1209,15 @@ class AnimeDownloader:
             floor = int(self._settings.get('min_resolution') or 0)
 
             chosen, permanent = choose_resolution(available, wanted, floor, lock)
+            if permanent and self._vip is False:
+                # A guest or non-VIP session is only ever offered low quality, so
+                # this says nothing about the title.
+                problem = ('登入已失效（目前是遊客身分）' if self.is_guest_session() else '帳號目前不是 VIP')
+                problem += '，只拿得到 ' + offered + '，低於下限 ' + str(floor) + 'P'
+                self._log(self._sn, '任務狀態', problem + '. 下載取消, 保留為待下載', status=1)
+                return DownloadResult(path='', size=0, resolution=0, ok=False, error=problem,
+                                      account_problem=True,
+                                      available=available[0] if available else 0)
             if permanent:
                 # Terminal under the current settings: retrying cannot change it.
                 err_msg_detail = ('可用畫質全部低於下限 ' + str(floor) + 'P, 下載取消. 可用的畫質: '

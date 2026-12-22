@@ -1458,6 +1458,9 @@ function applyBatchState() {
 		} else if (batchReason === 'disk') {
 			setText(badge, '已自動暫停（磁碟空間不足）');
 			badge.title = batchDetail + '。清出空間後按「繼續」。';
+		} else if (batchReason === 'account') {
+			setText(badge, '已自動暫停（需要重新登入）');
+			badge.title = batchDetail + '。到「設定 → 帳號 Cookie」重新登入後按「繼續」，待下載的集數都還在。';
 		} else {
 			setText(badge, '已暫停');
 			badge.title = '';
