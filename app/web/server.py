@@ -48,6 +48,7 @@ from gevent.pywsgi import WSGIServer
 
 from core import config as Config
 from core import queue_store
+from core.history import HistoryStore
 from core import backup as backup_archive
 from core.logging import err_print
 from app import daemon
@@ -60,6 +61,8 @@ from app.web import guard
 # Shared runtime state (progress / pending / flags) — the SAME object the daemon
 # mutates. Read it through `daemon.state` so both layers stay coherent.
 state = daemon.state
+if state.history is None:
+    state.history = HistoryStore()
 
 # UTF-8 console I/O regardless of launcher (avoids cp950 UnicodeEncodeError).
 try:
@@ -137,15 +140,21 @@ def _security_headers(resp):
     return resp
 
 
+def _theme():
+    # rendered into <html data-theme>, so the first paint already has the right colours
+    theme = daemon.settings.get('theme')
+    return theme if theme in ('light', 'dark') else 'auto'
+
+
 @app.route('/')
 def home():
-    return render_template('index.html')
+    return render_template('index.html', theme=_theme())
 
 
 @app.route('/monitor')
 def monitor():
     # single-page app; the SPA reads the path/hash and opens the monitor tab
-    return render_template('index.html')
+    return render_template('index.html', theme=_theme())
 
 
 @app.route('/data/config.json', methods=['GET'])
@@ -172,8 +181,7 @@ def recv_config():
     # Apply at once. The daemon only re-reads settings inside a non-paused batch
     # cycle, so while paused (the default at startup) queue downloads kept using
     # the settings from process start -- e.g. the old download dir.
-    daemon.settings = Config.read_settings()
-    daemon.danmu = daemon.settings['danmu']
+    daemon.apply_settings(Config.read_settings())
     err_print(0, 'Dashboard', '通過 Web 控制臺更新了 config.json', no_sn=True, status=2)
     return '{"status":"200"}'
 
@@ -250,7 +258,11 @@ def show_cookie():
 def set_cookie():
     # GUI writes the cookie: write the pasted Cookie: header string into cookie.txt (via CookieStore.write).
     # Mirrors /sn_list. After writing, CookieStore resets its in-memory cache and re-parses on the next read().
+    # An empty body only clears it when asked to (?clear=1): the editor's text box
+    # is blank whenever no new cookie was pasted.
     data = request.get_data(as_text=True)
+    if not data.strip() and request.args.get('clear') != '1':
+        return jsonify({'status': 400, 'error': '沒有收到 cookie 內容，原有 cookie 未更動。'}), 400
     cookies.write(data)
     err_print(0, 'Dashboard', '通過 Web 控制臺更新了 cookie', no_sn=True, status=2)
     return '{"status":"200"}'
@@ -267,7 +279,29 @@ def tasks_progress_json():
     return jsonify({'active': state.tasks_progress_rate,
                     'pending': state.pending_tasks,
                     'queue': queue_store.store.list(),
+                    'cancelling': state.cancelling(),
+                    'history_rev': state.history.rev,
                     'batch': _batch_state()})
+
+
+@app.route('/data/history', methods=['GET'])
+def history_list():
+    return jsonify({'rev': state.history.rev, 'items': state.history.list()})
+
+
+@app.route('/history/clear', methods=['POST'])
+def history_clear():
+    return jsonify({'status': 200, 'removed': state.history.clear()})
+
+
+@app.route('/task/cancel', methods=['POST'])
+def task_cancel():
+    # Stop one running download, or drop one that is still waiting.
+    sn = _int_or_none((request.get_json(silent=True) or {}).get('sn'))
+    result = daemon.cancel_task(sn) if sn is not None else None
+    if result is None:
+        return jsonify({'status': 409, 'error': '這個任務已經結束，或正在解析，請稍後再試。'}), 409
+    return jsonify({'status': 200, 'result': result})
 
 
 def _tail_lines(path, n):
@@ -575,6 +609,7 @@ def _dispatch_queue_items(items):
     """
     for item in items:
         sn = int(item.get('sn'))
+        state.clear_cancel(sn)  # a leftover from an earlier run must not stop this one
         # never clobber an entry the daemon's own scheduler already owns
         state.pending_tasks.setdefault(sn, {
             'name': item.get('title') or '',
@@ -587,13 +622,21 @@ def _dispatch_queue_items(items):
     def run_one(item):
         sn = item.get('sn')
         if item.get('kind') == 'manual':
+            if state.is_cancelled(sn):
+                daemon.finish_cancelled(sn, item.get('title'))
+                return queue_store.OUTCOME_NEUTRAL
+            if daemon.disk_space_problem():
+                return queue_store.OUTCOME_BLOCKED
             o = item.get('options') or {}
             # standalone=False: share the daemon's limiter instead of replacing it.
             # __cui always leaves through sys.exit; run_items turns that into an
             # outcome, so the return below is never reached.
-            cui(sn, o.get('resolution'), o.get('mode'), o.get('thread'), [],
-                classify=o.get('classify', True), realtime_show=False,
-                cui_danmu=o.get('danmu', False), standalone=False)
+            try:
+                cui(sn, o.get('resolution'), o.get('mode'), o.get('thread'), [],
+                    classify=o.get('classify', True), realtime_show=False,
+                    cui_danmu=o.get('danmu', False), standalone=False)
+            finally:
+                state.clear_cancel(sn)
             return queue_store.OUTCOME_NEUTRAL
         return redownload(sn)
 
@@ -602,12 +645,20 @@ def _dispatch_queue_items(items):
     except (TypeError, ValueError):
         limit = 0
 
+    def requeue(rest):
+        # one the operator cancelled while it waited must not come back as staged
+        for item in rest:
+            if state.is_cancelled(item.get('sn')):
+                state.clear_cancel(item.get('sn'))
+                queue_store.store.finish(item.get('id'))
+        queue_store.store.unstart(rest)
+
     def run():
         # The store still holds every one of these as STARTED (see QueueStore.take):
         # on_done forgets each as it ends, and whatever never ran goes back to
         # being staged -- so a shutdown or crash mid-run loses nothing.
         queue_store.run_items(items, run_one, state.pending_tasks,
-                              failure_limit=limit, requeue=queue_store.store.unstart,
+                              failure_limit=limit, requeue=requeue,
                               on_done=lambda item: queue_store.store.finish(item.get('id')))
 
     threading.Thread(target=run, daemon=True).start()
@@ -660,6 +711,9 @@ def queue_start():
     # body: {ids: [...]}; an empty/absent list starts the whole queue.
     data = json.loads(request.get_data(as_text=True))
     wanted = data.get('ids') or None
+    problem = daemon.disk_space_problem()
+    if problem:
+        return jsonify({'status': 409, 'error': problem + '。清出空間，或到「設定」調低下限。'}), 409
     items = queue_store.store.take(wanted)
     # `skipped` = asked for but left staged because the same item is still running
     # from an earlier 開始 (the store allows one started entry per id).
@@ -699,6 +753,7 @@ def _batch_state():
             'daemon': state.daemon_running,
             'reason': state.pause_reason,
             'failures': state.consecutive_failures,
+            'detail': state.pause_detail,
             'last_failure': state.last_failure}
 
 
@@ -914,8 +969,7 @@ def restore():
 
     # drop what this process still holds from the old files
     cookies.cookie = None
-    daemon.settings = Config.read_settings()
-    daemon.danmu = daemon.settings['danmu']
+    daemon.apply_settings(Config.read_settings())
     daemon.sn_dict = Config.read_sn_list()
     err_print(0, 'Dashboard', '透過 Web 還原備份: ' + ', '.join(restored)
               + ' (還原前的檔案存為 ' + pre_name + ')', no_sn=True, status=2)

@@ -138,7 +138,7 @@ class FreshInstallDefaults(ConfigSandbox):
             'skip_chinese_dub': True,
             'check_frequency': 5,
             'multi-thread': 1,
-            'config_version': 17.5,
+            'config_version': 17.6,
             'database_version': 2.0,
             'AniGamerDownloader_version': config.AniGamerDownloader_version,
         }
@@ -289,7 +289,7 @@ class UpgradeOldConfig(ConfigSandbox):
         self.assertEqual((s['check_frequency'], s['download_resolution'], s['multi-thread'],
                           s['default_download_mode']), (10, '720', 2, 'all'))
         self.assertEqual((s['min_resolution'], s['start_paused'], s['auto_pause_after_failures'],
-                          s['skip_chinese_dub'], s['config_version']), (720, True, 5, True, 17.5))
+                          s['skip_chinese_dub'], s['config_version']), (720, True, 5, True, 17.6))
         for gone in ('use_proxy', 'proxy', 'no_proxy_akamai', 'use_gost', 'audio_language_jpn'):
             self.assertNotIn(gone, s)
 
@@ -297,7 +297,7 @@ class UpgradeOldConfig(ConfigSandbox):
         self.old_config()
         config.read_settings()
         on_disk = self.read_config_file()
-        self.assertEqual(on_disk['config_version'], 17.5)
+        self.assertEqual(on_disk['config_version'], 17.6)
         self.assertEqual(on_disk['min_resolution'], 720)
         self.assertNotIn('use_proxy', on_disk)
 
@@ -341,7 +341,7 @@ class FileRecovery(ConfigSandbox):
             f.write('{this is not json')
         s = config.read_settings()
         self.assertEqual(s['min_resolution'], 720)
-        self.assertEqual(self.read_config_file()['config_version'], 17.5)
+        self.assertEqual(self.read_config_file()['config_version'], 17.6)
         self.assertTrue(LOG.with_status(1))
 
     def test_unreadable_file_is_kept_as_a_backup_before_the_reset(self):

@@ -26,5 +26,11 @@ var id_list = [
 	'save_logs', 
 	'quantity_of_logs',
 	'download_cd',
-	'parse_sn_cd'
+	'parse_sn_cd',
+	'classify_season',
+	'plex_naming',
+	'min_free_space_gb',
+	'desktop_notify',
+	'explore_covers',
+	'theme'
 ]

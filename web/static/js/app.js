@@ -1,10 +1,11 @@
 // AniGamerDownloader Dashboard — single-page app (framework-free vanilla ES module).
 // Merges the settings logic (old aniGamerPlus.js) + task polling (old monitor.js)
-// + top-tab switching. Four tabs: 儀表板 / 片單 / 資料庫 / 設定 (使用說明 is a
+// + top-tab switching. Five tabs: 儀表板 / 片單 / 探索 / 資料庫 / 設定 (使用說明 is a
 // dialog off the top bar). The task poll is gated on the Dashboard tab being
 // active AND the document being visible.
 
 import { initExplore, openExplore, noteSnListChanged } from './explore.js';
+import { MODES, parseSnList, editEntry, removeEntry, addEntry, snFromInput } from './snlist.js';
 
 // id_list comes from settings_id_list.js (classic <script> loaded before this module).
 const id_list = window.id_list;
@@ -89,7 +90,23 @@ function renderJson() {
 				break;
 		}
 	}
+	document.documentElement.dataset.theme = dataArrays.theme;
 	renderGroupSummaries();
+	updateSettingsDirty();
+}
+
+function fieldValue(el) {
+	if (el.type === 'checkbox') return el.checked;
+	return el.type === 'number' ? Number(el.value) : el.value;
+}
+
+// Unsaved edits = the form differs from what the server last reported.
+function updateSettingsDirty() {
+	if (!dataArrays) return;
+	const n = id_list.filter((id) => String(fieldValue(byId(id))) !== String(dataArrays[id])).length;
+	setText(byId('settings_dirty'), n ? n + ' 項變更尚未儲存' : '');
+	byId('settings_dot').hidden = n === 0;
+	byId('min_res_note').hidden = byId('lock_resolution').checked || byId('min_resolution').value === '0';
 }
 
 // One-line recaps shown on the COLLAPSED settings groups, so a closed group
@@ -151,30 +168,14 @@ function readSettings() {
 }
 
 async function uploadSettings() {
-	for (const id of id_list) {
-		const el = byId(id);
-		switch (el.type) {
-			case 'number':
-				dataArrays[id] = Number(el.value);
-				break;
-			case 'text':
-			case 'password':
-				dataArrays[id] = el.value;
-				break;
-			case 'checkbox':
-				dataArrays[id] = el.checked;
-				break;
-			case 'select-one':
-				dataArrays[id] = el.value;
-				break;
-		}
-	}
+	const form = Object.assign({}, dataArrays);
+	for (const id of id_list) form[id] = fieldValue(byId(id));
 
 	try {
 		const resp = await fetch('/uploadConfig', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json; charset=utf-8' },
-			body: JSON.stringify(dataArrays),
+			body: JSON.stringify(form),
 		});
 		if (!resp.ok) throw new Error('upload failed');
 		showUploadStatus(true);
@@ -188,6 +189,7 @@ async function uploadSettings() {
 
 function getUA() {
 	byId('ua').value = navigator.userAgent;
+	updateSettingsDirty();
 	showToast('已取得當前瀏覽器 UA，記得按儲存。');
 }
 
@@ -209,14 +211,14 @@ function setManualLinkError(message) {
 }
 
 async function readManualConfig() {
-	const link = byId('manual_link').value;
-	if (link.length === 0) {
+	const link = byId('manual_link').value.trim();
+	if (!link) {
 		setManualLinkError('請輸入影片連結或 sn。');
 		return;
 	}
 
-	const sn = link.replace(/(https:\/\/)?ani\.gamer\.com\.tw\/animeVideo\.php\?sn=/i, '').trim();
-	if (!/^\d+$/.test(sn)) {
+	const sn = snFromInput(link);
+	if (sn === null) {
 		setManualLinkError('看不出 sn：請貼上播放頁網址，或直接填 sn 數字。');
 		return;
 	}
@@ -225,7 +227,7 @@ async function readManualConfig() {
 	// Staged, not started — same as every other download path now.
 	await doEnqueue([{
 		kind: 'manual',
-		sn: Number(sn),
+		sn,
 		title: '單次任務 sn ' + sn + '（' + byId('manual_mode').value + '）',
 		options: {
 			mode: byId('manual_mode').value,
@@ -250,7 +252,7 @@ async function uploadSnList() {
 		});
 		if (!resp.ok) throw new Error('sn_list failed');
 		const result = await resp.json();
-		showUploadStatus(true);
+		showToast('追番清單已儲存。');
 		await showSnList();
 		renderSnListWarnings(result.warnings);
 		noteSnListChanged();   // 探索's 已追番 marks follow the saved list
@@ -277,12 +279,125 @@ let snListLoaded = '';
 
 async function showSnList() {
 	const resp = await fetch('data/sn_list');
-	snListLoaded = await resp.text();
-	byId('sn_list').value = snListLoaded;
+	byId('sn_list').value = await resp.text();
+	snListLoaded = byId('sn_list').value;   // read back: a textarea normalises line endings
+	renderSnTable();
 }
 
 function snListDirty() {
 	return byId('sn_list').value !== snListLoaded;
+}
+
+// ---- sn_list table (a view over the textarea; rules in snlist.js) -----------
+
+function setSnText(text) {
+	byId('sn_list').value = text;
+	renderSnTable();
+}
+
+function updateSnDirty() {
+	const dirty = snListDirty();
+	setText(byId('sn_dirty'), dirty ? '有修改尚未儲存' : '');
+	byId('snListRevert').disabled = !dirty;
+}
+
+function renderSnTable() {
+	updateSnDirty();
+	const box = byId('sn_table');
+	const text = byId('sn_list').value;
+	const rows = parseSnList(text).map((l, index) => Object.assign(l, { index })).filter((l) => l.entry);
+	if (!rows.length) {
+		box.textContent = '清單是空的。在下方貼上連結新增，或到「探索」加入追番。';
+		return;
+	}
+	const withCategory = rows.some((r) => r.category);
+	const columns = ['番名', 'sn', '下載模式', '自訂資料夾名'].concat(withCategory ? ['分類'] : [], ['操作']);
+	const table = document.createElement('table');
+	table.className = 'inv-table sn-table';
+	const head = table.createTHead().insertRow();
+	columns.forEach((label) => {
+		const th = document.createElement('th');
+		th.scope = 'col';
+		th.textContent = label;
+		head.appendChild(th);
+	});
+	const body = table.createTBody();
+	rows.forEach((r) => {
+		const tr = body.insertRow();
+		const name = r.comment || r.rename || 'sn ' + r.sn;
+		const cell = (label, child) => {
+			const td = tr.insertCell();
+			td.dataset.label = label;
+			td.append(child);
+			return td;
+		};
+		const th = document.createElement('th');
+		th.scope = 'row';
+		th.textContent = name;
+		tr.appendChild(th);
+		cell('sn', String(r.sn)).className = 'inv-size';
+
+		const mode = document.createElement('select');
+		mode.setAttribute('aria-label', name + ' 的下載模式');
+		const fallback = dataArrays ? '預設（' + dataArrays.default_download_mode + '）' : '預設';
+		[['', fallback], ['all', '全部集數'], ['latest', '最後一集'], ['largest-sn', '最近上傳']].forEach(([v, t]) => {
+			mode.add(new Option(t, v));
+		});
+		mode.value = MODES.includes(r.mode) ? r.mode : '';
+		// only this line changes, so the row stays where it is: no re-render
+		mode.addEventListener('change', () => {
+			byId('sn_list').value = editEntry(byId('sn_list').value, r.index, { mode: mode.value });
+			updateSnDirty();
+		});
+		cell('下載模式', mode);
+
+		const rename = document.createElement('input');
+		rename.type = 'text';
+		rename.value = r.rename;
+		rename.placeholder = '沿用原名';
+		rename.setAttribute('aria-label', name + ' 的自訂資料夾名');
+		rename.addEventListener('change', () => {
+			setSnText(editEntry(byId('sn_list').value, r.index, { rename: rename.value }));
+		});
+		cell('自訂資料夾名', rename);
+		if (withCategory) cell('分類', r.category || '—');
+		const act = cell('操作', makeBtn('移除', 'btn-danger btn-sm', () => {
+			setSnText(removeEntry(byId('sn_list').value, r.index));
+		}));
+		act.className = 'inv-row-actions';
+		delete act.dataset.label;
+	});
+	box.replaceChildren(table);
+}
+
+function addSnRow() {
+	const link = byId('sn_add_link');
+	const sn = snFromInput(link.value);
+	if (sn === null) {
+		showToast('看不出 sn：請貼上播放頁網址，或直接填 sn 數字。', 'error');
+		link.focus();
+		return;
+	}
+	const text = addEntry(byId('sn_list').value, { sn, mode: '', comment: byId('sn_add_name').value.replace(/#/g, ' ') });
+	if (text === null) {
+		showToast('sn ' + sn + ' 已經在清單裡了。');
+		return;
+	}
+	setSnText(text);
+	link.value = '';
+	byId('sn_add_name').value = '';
+	link.focus();
+}
+
+function setSnView(view) {
+	const table = view === 'table';
+	byId('sn_table_view').hidden = !table;
+	byId('sn_list').hidden = table;
+	byId('sn_legend').hidden = table;
+	if (table) renderSnTable();
+	document.querySelectorAll('[data-sn-view]').forEach((b) => {
+		b.setAttribute('aria-pressed', b.dataset.snView === view ? 'true' : 'false');
+	});
 }
 
 // ---- cookie -----------------------------------------------------------------
@@ -305,31 +420,49 @@ function postCookie() {
 }
 
 async function uploadCookie() {
+	const cookie = byId('cookie_text').value.trim();
+	const ua = byId('ua').value;
+	const uaChanged = !!dataArrays && ua !== dataArrays.ua;
+	if (!cookie && !uaChanged) {
+		showToast('沒有變更：請先貼上新的 cookie，或修改 UA。');
+		return;
+	}
 	try {
-		// write the cookie text (mirrors sn_list: text/plain body to /cookie)
-		const resp = await fetch('/cookie', {
-			method: 'POST',
-			headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-			body: byId('cookie_text').value,
-		});
-		if (!resp.ok) throw new Error('cookie failed');
-
-		// also write the UA back to config (kept consistent with the browser that produced the cookie), reusing the existing /uploadConfig path
-		if (dataArrays) {
-			dataArrays.ua = byId('ua').value;
-			const cfgResp = await fetch('/uploadConfig', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json; charset=utf-8' },
-				body: JSON.stringify(dataArrays),
-			});
-			if (!cfgResp.ok) throw new Error('ua upload failed');
+		if (cookie) await sendCookie('/cookie', cookie);
+		if (uaChanged) {
+			// Only the UA changes: other unsaved edits on this page are neither
+			// saved nor thrown away. UA and cookie must come from the same browser.
+			await postJson('/uploadConfig', Object.assign({}, dataArrays, { ua }));
+			dataArrays.ua = ua;
+			updateSettingsDirty();
 		}
-
-		showUploadStatus(true);
-		await loadConfig();   // sync the ua field on the Settings page
-		await showCookie();   // reload the masked value
+		showToast('已儲存' + (cookie ? ' cookie' : '') + (cookie && uaChanged ? ' 與' : '') + (uaChanged ? ' UA' : '')
+			+ (cookie ? '。' : '，cookie 維持不變。'));
+		await showCookie();
+		await refreshAccountState();
 	} catch (e) {
-		showUploadStatus(false);
+		showToast('儲存失敗：' + e.message, 'error');
+	}
+}
+
+async function sendCookie(url, body) {
+	const resp = await fetch(url, {
+		method: 'POST',
+		headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+		body,
+	});
+	if (!resp.ok) throw new Error('HTTP ' + resp.status);
+}
+
+async function clearCookie() {
+	if (!confirm('確定清除 cookie？之後會以遊客身分下載，只有低畫質。')) return;
+	try {
+		await sendCookie('/cookie?clear=1', '');
+		showToast('已清除 cookie。');
+		await showCookie();
+		await refreshAccountState();
+	} catch (e) {
+		showToast('清除失敗：' + e.message, 'error');
 	}
 }
 
@@ -376,6 +509,12 @@ function createCard(sn, info, waiting) {
 	header.className = 'task-card-header';
 	header.id = 'header' + sn;
 	header.textContent = waiting ? waitingTitle(sn, info) : info.filename;
+	const top = document.createElement('div');
+	top.className = 'task-card-top';
+	const cancel = makeBtn('取消', 'btn-danger btn-sm', () => cancelTask(sn, waiting));
+	cancel.id = 'cancel' + sn;
+	cancel.setAttribute('aria-describedby', header.id);
+	top.append(header, cancel);
 
 	const body = document.createElement('div');
 	body.className = 'task-card-body';
@@ -406,9 +545,19 @@ function createCard(sn, info, waiting) {
 		setProgress(bar, text, info.rate, info.eta);
 	}
 
-	card.appendChild(header);
+	card.appendChild(top);
 	card.appendChild(body);
 	return card;
+}
+
+async function cancelTask(sn, waiting) {
+	if (!waiting && !confirm('取消這個下載？已下載的部分會丟棄，之後也不會自動重抓（到「資料庫」按重置可恢復）。')) return;
+	try {
+		const r = await postJson('/task/cancel', { sn: Number(sn) });
+		showToast(r.result === 'stopping' ? '正在取消，等目前的片段結束就會停止。' : '已取消。');
+	} catch (e) {
+		showToast('取消失敗：' + e.message, 'error');
+	}
 }
 
 // Pending entries carry {name, episode} rather than a filename.
@@ -445,7 +594,8 @@ function formatDuration(seconds) {
 // Poll payload is { active: {sn:{rate,filename,status}}, pending: {sn:{name,episode}} }.
 function renderTasks(payload) {
 	payload = payload && typeof payload === 'object' ? payload : {};
-	renderWorkList(payload.active || {}, payload.pending || {});
+	renderWorkList(payload.active || {}, payload.pending || {}, payload.cancelling || []);
+	if (payload.history_rev !== historyRev) refreshHistory();
 	renderQueue(payload.queue || []);
 	// the pause state rides on every poll, so an auto-pause shows up within a
 	// second instead of only when the operator next switches tabs
@@ -474,53 +624,182 @@ function renderQueue(items) {
 	if (signature === queueSignature) return;
 	queueSignature = signature;
 
+	// Several episodes of one series collapse into one line; a 50-episode series
+	// used to push everything else off the page.
+	const groups = new Map();
+	items.forEach((item) => {
+		const name = item.title.replace(/\s*第\s*\S+\s*集$/, '');
+		if (!groups.has(name)) groups.set(name, []);
+		groups.get(name).push(item);
+	});
 	const list = byId('queue_list');
 	list.replaceChildren();
-	items.forEach((item) => {
+	groups.forEach((members, name) => {
+		list.appendChild(members.length > 1 ? makeQueueGroup(name, members) : makeQueueRow(members[0]));
+	});
+}
+
+const queueOpen = new Set();   // names of the expanded queue groups
+
+function makeQueueGroup(name, members) {
+	const ids = members.map((i) => i.id);
+	const group = document.createElement('li');
+	const head = document.createElement('div');
+	head.className = 'queue-row';
+	const toggle = document.createElement('button');
+	toggle.type = 'button';
+	toggle.className = 'inv-series-toggle queue-group-toggle';
+	const label = document.createElement('span');
+	label.className = 'queue-name';
+	label.textContent = name;
+	const meta = document.createElement('span');
+	meta.className = 'queue-meta';
+	meta.textContent = members.length + ' 集';
+	toggle.append(label, meta);
+	const acts = document.createElement('span');
+	acts.className = 'queue-row-actions';
+	acts.appendChild(makeBtn('開始', 'btn-primary btn-sm', () => startQueue(ids)));
+	acts.appendChild(makeBtn('移除', 'btn-danger btn-sm', () => {
+		if (confirm('從佇列移除「' + name + '」的 ' + ids.length + ' 集？')) removeQueue(ids);
+	}));
+	head.append(toggle, acts);
+	const inner = document.createElement('ul');
+	inner.className = 'queue-list queue-group-list';
+	inner.setAttribute('aria-label', name);
+	members.forEach((i) => inner.appendChild(makeQueueRow(i)));
+	const paint = () => {
+		inner.hidden = !queueOpen.has(name);
+		toggle.setAttribute('aria-expanded', inner.hidden ? 'false' : 'true');
+	};
+	toggle.addEventListener('click', () => {
+		if (!queueOpen.delete(name)) queueOpen.add(name);
+		paint();
+	});
+	paint();
+	group.append(head, inner);
+	return group;
+}
+
+function makeQueueRow(item) {
+	const row = document.createElement('li');
+	row.className = 'queue-row';
+
+	const main = document.createElement('div');
+	main.className = 'queue-main';
+
+	const name = document.createElement('span');
+	name.className = 'queue-name';
+	name.textContent = item.title;
+	name.title = item.title;   // ellipsised on one line: full text on hover
+	main.appendChild(name);
+
+	if (item.path) {
+		const path = document.createElement('span');
+		path.className = 'queue-path';
+		path.title = item.path;
+		path.textContent = item.path;
+		// only a db row that already finished once knows the real filename;
+		// everything else can only promise the destination folder
+		if (!item.path_exact) {
+			const hint = document.createElement('span');
+			hint.className = 'queue-path-hint';
+			hint.textContent = '（資料夾；檔名於下載時決定）';
+			path.appendChild(hint);
+		}
+		main.appendChild(path);
+	}
+
+	const meta = document.createElement('span');
+	meta.className = 'queue-meta';
+	// interrupted = it had been started when the program stopped; it is staged
+	// again and needs another click, like everything else here
+	meta.textContent = 'sn ' + item.sn + ' · ' + item.added + (item.interrupted ? ' · 上次未完成' : '');
+
+	const acts = document.createElement('span');
+	acts.className = 'queue-row-actions';
+	acts.appendChild(makeBtn('開始', 'btn-primary btn-sm', () => startQueue([item.id])));
+	acts.appendChild(makeBtn('移除', 'btn-danger btn-sm', () => removeQueue([item.id])));
+
+	row.appendChild(main);
+	row.appendChild(meta);
+	row.appendChild(acts);
+	return row;
+}
+
+// ---- recent results ----------------------------------------------------------
+
+const OUTCOME_META = {
+	ok: ['完成', 'st-ok'],
+	failed: ['失敗', 'st-missing'],
+	skipped: ['已跳過', 'st-none'],
+	cancelled: ['已取消', 'st-none'],
+};
+const HISTORY_SHORT = 6;
+let historyRev = -1;        // server-side revision last fetched
+let historyItems = [];
+let historyAll = false;
+
+async function refreshHistory() {
+	try {
+		const resp = await fetch('data/history');
+		if (!resp.ok) return;
+		const data = await resp.json();
+		historyRev = data.rev;
+		historyItems = data.items || [];
+		renderHistory();
+	} catch (e) { /* the next poll retries */ }
+}
+
+function renderHistory() {
+	byId('history_section').hidden = historyItems.length === 0;
+	const failed = historyItems.filter((i) => i.outcome === 'failed').length;
+	setText(byId('history_count'), historyItems.length + ' 筆' + (failed ? ' · 失敗 ' + failed : ''));
+	const more = byId('historyMoreBtn');
+	more.hidden = historyItems.length <= HISTORY_SHORT;
+	more.textContent = historyAll ? '只看最近' : '顯示全部';
+	more.setAttribute('aria-expanded', historyAll ? 'true' : 'false');
+	byId('history_list').replaceChildren(...(historyAll ? historyItems : historyItems.slice(0, HISTORY_SHORT)).map((item) => {
 		const row = document.createElement('li');
 		row.className = 'queue-row';
-
+		const badge = document.createElement('span');
+		const [label, cls] = OUTCOME_META[item.outcome];
+		badge.className = 'badge history-badge ' + cls;
+		badge.textContent = label;
 		const main = document.createElement('div');
 		main.className = 'queue-main';
-
 		const name = document.createElement('span');
 		name.className = 'queue-name';
-		name.textContent = item.title;
-		name.title = item.title;   // ellipsised on one line: full text on hover
+		name.textContent = name.title = item.title;
 		main.appendChild(name);
-
-		if (item.path) {
-			const path = document.createElement('span');
-			path.className = 'queue-path';
-			path.title = item.path;
-			path.textContent = item.path;
-			// only a db row that already finished once knows the real filename;
-			// everything else can only promise the destination folder
-			if (!item.path_exact) {
-				const hint = document.createElement('span');
-				hint.className = 'queue-path-hint';
-				hint.textContent = '（資料夾；檔名於下載時決定）';
-				path.appendChild(hint);
-			}
-			main.appendChild(path);
+		if (item.reason) {
+			const why = document.createElement('span');
+			why.className = 'history-reason';
+			why.textContent = item.reason;
+			main.appendChild(why);
 		}
-
 		const meta = document.createElement('span');
 		meta.className = 'queue-meta';
-		// interrupted = it had been started when the program stopped; it is staged
-		// again and needs another click, like everything else here
-		meta.textContent = 'sn ' + item.sn + ' · ' + item.added + (item.interrupted ? ' · 上次未完成' : '');
+		meta.textContent = 'sn ' + item.sn + ' · ' + item.at;
+		row.append(badge, main, meta);
+		if (item.outcome !== 'ok') {
+			const acts = document.createElement('span');
+			acts.className = 'queue-row-actions';
+			// staged like every other download, never started from here
+			acts.appendChild(makeBtn('重新加入佇列', 'btn-secondary btn-sm', () => doEnqueue([item.retry])));
+			row.appendChild(acts);
+		}
+		return row;
+	}));
+}
 
-		const acts = document.createElement('span');
-		acts.className = 'queue-row-actions';
-		acts.appendChild(makeBtn('開始', 'btn-primary btn-sm', () => startQueue([item.id])));
-		acts.appendChild(makeBtn('移除', 'btn-danger btn-sm', () => removeQueue([item.id])));
-
-		row.appendChild(main);
-		row.appendChild(meta);
-		row.appendChild(acts);
-		list.appendChild(row);
-	});
+async function clearHistory() {
+	if (!confirm('清除最近結果的紀錄？不影響檔案與下載紀錄。')) return;
+	try {
+		await postJson('/history/clear', {});
+		await refreshHistory();
+	} catch (e) {
+		showToast('清除失敗：' + e.message, 'error');
+	}
 }
 
 async function startQueue(ids) {
@@ -594,7 +873,8 @@ function renderLog(payload) {
 // only 佇列 (staged by the operator, needs a click) is genuinely different.
 // The server dual-writes so active ∩ pending = ∅; the filter below keeps a
 // transient overlap from ever rendering the same sn twice.
-function renderWorkList(active, pending) {
+function renderWorkList(active, pending, cancelling) {
+	const stopping = new Set((cancelling || []).map(String));
 	const panel = byId('task_info_panel');
 	active = active && typeof active === 'object' ? active : {};
 	pending = pending && typeof pending === 'object' ? pending : {};
@@ -631,6 +911,10 @@ function renderWorkList(active, pending) {
 		} else {
 			card = createCard(item.sn, item.info, item.waiting);
 		}
+		const cancelBtn = card.querySelector('.task-card-top .btn');
+		const isStopping = !item.waiting && stopping.has(String(item.sn));
+		cancelBtn.disabled = isStopping;
+		setText(cancelBtn, isStopping ? '取消中…' : '取消');
 		// appendChild moves an existing node, so this also fixes the order
 		// (downloading above waiting) without recreating anything
 		panel.appendChild(card);
@@ -766,13 +1050,17 @@ async function postJson(url, body) {
 		headers: { 'Content-Type': 'application/json; charset=utf-8' },
 		body: JSON.stringify(body),
 	});
-	if (!resp.ok) throw new Error('HTTP ' + resp.status);
+	if (!resp.ok) {
+		const detail = await resp.json().catch(() => ({}));
+		throw new Error(detail.error || 'HTTP ' + resp.status);
+	}
 	return resp.json();
 }
 
 async function loadInventory() {
 	const container = byId('inventory_list');
-	container.textContent = '載入中…';
+	// a refresh keeps the old list up until the new one is here (no scroll jump)
+	if (!inventoryData.length) container.textContent = '載入中…';
 	try {
 		const resp = await fetch('/data/db_inventory');
 		if (!resp.ok) throw new Error('HTTP ' + resp.status);
@@ -867,10 +1155,16 @@ function makeInvTable(series) {
 	return table;
 }
 
+// series name -> open? Only what the operator toggled; the rest follow the default.
+const invOpen = new Map();
+// states that still need a download (已跳過 is terminal, so it is not one of them)
+const UNFINISHED = ['missing', 'suspect', 'corrupt', 'not_downloaded'];
+
 let invSeriesSeq = 0;   // unique ids for the disclosure button -> body link
 
 function renderInventory() {
 	const container = byId('inventory_list');
+	const scrollY = window.scrollY;
 	container.replaceChildren();
 
 	if (!inventoryData.length) {
@@ -892,12 +1186,13 @@ function renderInventory() {
 		totalEps += series.episodes.length;
 		totalOk += c.ok || 0;
 		totalMissing += c.missing || 0;
-		totalSuspect += c.suspect || 0;
+		totalSuspect += (c.suspect || 0) + (c.corrupt || 0);
 		totalNone += c.not_downloaded || 0;
 		totalSkipped += c.skipped || 0;
 
 		if (query && !String(series.anime_name).toLowerCase().includes(query)) return;
-		if (problemsOnly && (c.missing || 0) + (c.suspect || 0) === 0) return;
+		const problems = (c.missing || 0) + (c.suspect || 0) + (c.corrupt || 0);
+		if (problemsOnly && problems === 0) return;
 		shown += 1;
 
 		// Disclosure = a button with aria-expanded + a body it shows/hides. Not
@@ -905,7 +1200,8 @@ function renderInventory() {
 		// <summary> may not contain interactive content.
 		const group = document.createElement('div');
 		group.className = 'inv-series';
-		const startOpen = (c.missing || 0) + (c.suspect || 0) > 0; // auto-open problem series
+		const startOpen = invOpen.has(series.anime_name) ? invOpen.get(series.anime_name)
+			: problems > 0; // auto-open problem series
 		const bodyId = 'inv_series_body_' + (++invSeriesSeq);
 
 		const head = document.createElement('div');
@@ -925,7 +1221,10 @@ function renderInventory() {
 		meta.className = 'inv-series-meta';
 		meta.textContent = series.episodes.length + ' 集 · 完整 ' + (c.ok || 0)
 			+ (c.missing ? ' · 缺檔 ' + c.missing : '')
-			+ (c.suspect ? ' · 可疑 ' + c.suspect : '');
+			+ (c.suspect ? ' · 可疑 ' + c.suspect : '')
+			+ (c.corrupt ? ' · 損毀 ' + c.corrupt : '')
+			+ (c.not_downloaded ? ' · 尚未下載 ' + c.not_downloaded : '')
+			+ (c.skipped ? ' · 已跳過 ' + c.skipped : '');
 
 		const actions = document.createElement('span');
 		actions.className = 'inv-series-actions';
@@ -935,12 +1234,13 @@ function renderInventory() {
 			actions.appendChild(makeBtn('整部驗證', 'btn-secondary btn-sm', (ev) => doVerify(existingSns, ev.currentTarget)));
 		}
 		actions.appendChild(makeBtn('整部重置', 'btn-dark btn-sm', () => doReset(allSns)));
-		actions.appendChild(makeBtn('整部加入佇列', 'btn-secondary btn-sm', () => {
-			doEnqueue(series.episodes.map((e) => ({
-				kind: 'db', sn: e.sn, title: series.anime_name + ' 第 ' + e.episode + ' 集',
-				path: e.path || '',
-			})));
-		}));
+		const todo = series.episodes.filter((e) => UNFINISHED.includes(e.state));
+		const stage = (eps) => doEnqueue(eps.map((e) => ({
+			kind: 'db', sn: e.sn, title: series.anime_name + ' 第 ' + e.episode + ' 集',
+			path: e.path || '',
+		})));
+		if (todo.length) actions.appendChild(makeBtn('加入未完成 (' + todo.length + ')', 'btn-secondary btn-sm', () => stage(todo)));
+		else actions.appendChild(makeBtn('整部重抓', 'btn-secondary btn-sm', () => stage(series.episodes)));
 		const missingSns = series.episodes.filter((e) => e.state === 'missing').map((e) => e.sn);
 		if (missingSns.length) {
 			actions.appendChild(makeBtn('移除缺檔 (' + missingSns.length + ')', 'btn-danger btn-sm', () => doDelete(missingSns, '《' + series.anime_name + '》的缺檔紀錄')));
@@ -963,11 +1263,13 @@ function renderInventory() {
 			const open = toggle.getAttribute('aria-expanded') !== 'true';
 			toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
 			body.hidden = !open;
+			invOpen.set(series.anime_name, open);
 		});
 		group.appendChild(body);
 		container.appendChild(group);
 	});
 
+	window.scrollTo(0, scrollY);
 	if (!shown) container.textContent = '沒有符合篩選條件的番劇。';
 
 	byId('inv_summary').textContent = '共 ' + totalEps + ' 集 · 完整 ' + totalOk
@@ -1093,13 +1395,24 @@ async function doVerify(sns, btn) {
 	sns.forEach((sn) => { const b = byId('inv_badge_' + sn); if (b) setBadge(b, 'verifying'); });
 	try {
 		const results = await postJson('/db_verify', { sns });
-		Object.keys(results).forEach((sn) => {
-			const b = byId('inv_badge_' + sn);
-			if (b) setBadge(b, results[sn]);
+		// keep the verdicts, so the counts and 加入未完成 include what ffprobe found
+		inventoryData.forEach((s) => {
+			s.episodes.forEach((e) => {
+				const verdict = results[e.sn];
+				if (verdict && verdict !== 'no_ffprobe') e.state = verdict;
+			});
+			s.counts = {};
+			s.episodes.forEach((e) => { s.counts[e.state] = (s.counts[e.state] || 0) + 1; });
 		});
+		renderInventory();
+		if (Object.values(results).includes('no_ffprobe')) showToast('找不到 ffprobe，無法深度驗證。', 'error');
+		else {
+			const bad = Object.values(results).filter((v) => v !== 'ok').length;
+			showToast('驗證完成：' + sns.length + ' 集' + (bad ? '，其中 ' + bad + ' 集有問題。' : '都正常。'));
+		}
 	} catch (e) {
 		showToast('驗證失敗：' + e.message, 'error');
-		sns.forEach((sn) => { const b = byId('inv_badge_' + sn); if (b) setBadge(b, 'suspect'); });
+		renderInventory();   // back to the last known states
 	} finally {
 		btn.disabled = false;
 		btn.textContent = orig;
@@ -1113,6 +1426,7 @@ let batchDaemon = false;
 let batchReason = '';
 let batchFailures = 0;
 let batchLastFailure = '';
+let batchDetail = '';
 
 function applyBatchState() {
 	const badge = byId('batch_state_badge');
@@ -1141,6 +1455,9 @@ function applyBatchState() {
 			badge.title = '連續失敗過多，已停止繼續請求。'
 				+ (batchLastFailure ? '最後一次失敗：' + batchLastFailure + ' ' : '')
 				+ '建議先跑「網站健檢」與「帳號健檢」找出原因。';
+		} else if (batchReason === 'disk') {
+			setText(badge, '已自動暫停（磁碟空間不足）');
+			badge.title = batchDetail + '。清出空間後按「繼續」。';
 		} else {
 			setText(badge, '已暫停');
 			badge.title = '';
@@ -1385,6 +1702,7 @@ function setBatchState(s) {
 	batchReason = s.reason || '';
 	batchFailures = s.failures || 0;
 	batchLastFailure = s.last_failure || '';
+	batchDetail = s.detail || '';
 	applyBatchState();
 }
 
@@ -1411,7 +1729,7 @@ async function toggleBatch() {
 // TOP-TAB SWITCHING
 // ============================================================================
 
-const TABS = ['dashboard', 'queue', 'library', 'settings'];
+const TABS = ['dashboard', 'queue', 'explore', 'library', 'settings'];
 const DEFAULT_TAB = 'dashboard';
 const BASE_TITLE = document.title;
 
@@ -1448,7 +1766,7 @@ function activateTab(name) {
 		if (active) link.setAttribute('aria-current', 'page');
 		else link.removeAttribute('aria-current');
 	}
-	document.title = byId('tab-' + tab).textContent + ' · ' + BASE_TITLE;
+	document.title = byId('tab-' + tab).firstChild.textContent + ' · ' + BASE_TITLE;
 
 	// gate the task poll on the Dashboard tab being active
 	monitorActive = tab === 'dashboard';
@@ -1464,7 +1782,7 @@ function activateTab(name) {
 		loadInventory();
 	}
 	// 探索 paints from the server-side cache only — no request to the site
-	if (tab === 'queue') {
+	if (tab === 'explore') {
 		openExplore();
 	}
 
@@ -1529,6 +1847,23 @@ document.addEventListener('DOMContentLoaded', () => {
 	// cookie editor (account Cookie) actions
 	byId('cookieSubmit').addEventListener('click', postCookie);
 	byId('cookieReloadBtn').addEventListener('click', showCookie);
+	byId('cookieClearBtn').addEventListener('click', clearCookie);
+	byId('panel-settings').addEventListener('input', updateSettingsDirty);
+
+	// sn_list table
+	document.querySelectorAll('[data-sn-view]').forEach((b) => {
+		b.addEventListener('click', () => setSnView(b.dataset.snView));
+	});
+	byId('sn_list').addEventListener('input', updateSnDirty);
+	byId('snListRevert').addEventListener('click', () => setSnText(snListLoaded));
+	byId('snAddBtn').addEventListener('click', addSnRow);
+	['sn_add_link', 'sn_add_name'].forEach((id) => byId(id).addEventListener('keydown', (ev) => {
+		if (ev.key === 'Enter' && !ev.isComposing) addSnRow();
+	}));
+
+	// recent results
+	byId('historyMoreBtn').addEventListener('click', () => { historyAll = !historyAll; renderHistory(); });
+	byId('historyClearBtn').addEventListener('click', clearHistory);
 	byId('loginWindowBtn').addEventListener('click', openLoginWindow);
 	byId('loginCaptureBtn').addEventListener('click', captureLoginNow);
 	window.addEventListener('pywebviewready', revealLoginBox);
@@ -1586,14 +1921,16 @@ document.addEventListener('DOMContentLoaded', () => {
 	});
 
 	initTooltips();
-	initExplore({ showToast, snListDirty, onFollowed: showSnList });
+	initExplore({ showToast, snListDirty, onFollowed: showSnList,
+		covers: () => !!(dataArrays && dataArrays.explore_covers) });
 
 	// initial tab from path/hash; render without rewriting the URL on first paint
 	activateTab(tabFromLocation());
 
-	loadConfig();
+	loadConfig().then(renderSnTable);   // the table names the default mode
 	showSnList();
 	showCookie();
 	refreshAccountState();
+	refreshBatchStatus();   // enables 停止程式 whichever tab opens first
 	refreshQueue();   // the 1s poll only runs on the dashboard; seed it on any tab
 });

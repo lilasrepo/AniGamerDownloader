@@ -43,7 +43,7 @@ sn_list_path = os.path.join(data_dir, 'sn_list.txt')
 cookie_path = os.path.join(data_dir, 'cookie.txt')
 logs_dir = os.path.join(data_dir, 'logs')
 AniGamerDownloader_version = 'v0.2.0'
-latest_config_version = 17.5
+latest_config_version = 17.6
 latest_database_version = 2.0
 max_multi_thread = 5
 max_multi_downloading_segment = 5
@@ -233,6 +233,12 @@ def __init_settings():
                 # CONSECUTIVE task failures the batch auto-pauses and waits for a
                 # human. 0 disables the guard.
                 'auto_pause_after_failures': 5,
+                # Do not start a download with less than this many GB free on the
+                # download or temp drive; the batch pauses instead. 0 disables it.
+                'min_free_space_gb': 5,
+                'desktop_notify': 'all',  # Windows toasts: off / problems / all
+                'explore_covers': False,  # 探索 cover images (the browser fetches them from the site's CDN)
+                'theme': 'auto',  # dashboard colours: auto (follow the OS) / light / dark
                 'danmu': False,
                 'danmu_ban_words': [],
                 'check_latest_version': True,  # whether to check for new versions
@@ -406,6 +412,11 @@ def __update_settings(old_settings):  # upgrade the config file
     if 'auto_pause_after_failures' not in new_settings.keys():
         # 0.1.x fork: auto-pause the batch after N consecutive task failures
         new_settings['auto_pause_after_failures'] = 5
+
+    # v17.6
+    for _key, _default in (('min_free_space_gb', 5), ('desktop_notify', 'all'),
+                           ('explore_covers', False), ('theme', 'auto')):
+        new_settings.setdefault(_key, _default)
 
     if 'use_dashboard' not in new_settings.keys():
         # v20 launched the web dashboard

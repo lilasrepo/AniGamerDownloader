@@ -38,6 +38,7 @@ import signal
 import threading
 import subprocess
 import platform
+import shutil
 import socket
 
 import pip_system_certs.wrapt_requests  # noqa: F401
@@ -47,10 +48,11 @@ from core import config as Config
 from core.engine import AnimeDownloader, TryTooManyTimeError
 from core.cookies import CookieStore
 from core.danmu import Danmu
-from core.types import Paths
+from core.types import DownloadCancelled, Paths
 from core.logging import err_print, get_last_diag, reset_last_diag
 from core import db as _db
-from core.queue_store import OUTCOME_OK, OUTCOME_FAILED, OUTCOME_NEUTRAL
+from core.queue_store import OUTCOME_OK, OUTCOME_FAILED, OUTCOME_NEUTRAL, OUTCOME_BLOCKED
+from app import notify
 from app.state import AppState
 
 # ---------------------------------------------------------------------------
@@ -126,13 +128,129 @@ def _persist_ads_time(engine_settings):
         err_print(0, '設定', '廣告時間寫入設定檔失敗, 略過: ' + str(e), no_sn=True, status=1)
 
 
-def build_anime(sn):
-    anime = {'anime': None, 'failed': True}
+def apply_settings(new_settings):
+    # The one place that swaps in freshly read settings, so a change to the
+    # concurrency cap reaches the live limiter instead of waiting for a restart.
+    global settings, danmu
+    settings = new_settings
+    danmu = settings['danmu']
+    if hasattr(state.thread_limiter, 'resize'):  # the one-shot CLI installs a plain Semaphore
+        state.thread_limiter.resize(settings['multi-thread'])
+
+
+# ---------------------------------------------------------------------------
+# Task outcomes: history + notifications + cancel. Recording is a no-op under
+# the one-shot CLI (state.history is None there).
+# ---------------------------------------------------------------------------
+def _title_of(sn, fallback=''):
+    if fallback:
+        return fallback
+    try:
+        return read_db(int(sn))['title']
+    except Exception:
+        return 'sn ' + str(sn)
+
+
+def record_outcome(sn, outcome, title='', reason='', retry=None):
+    """History entry + toast for one ended task. Never raises."""
+    if state.history is None:
+        return
+    try:
+        title = _title_of(sn, title)
+        state.history.add(sn, title, outcome, reason, retry)
+        if outcome == 'ok':
+            notify.send(settings['desktop_notify'], 'done', '下載完成', title)
+        elif outcome == 'failed':
+            notify.send(settings['desktop_notify'], 'problem', '下載失敗', title + '\n' + reason)
+    except Exception as e:
+        err_print(sn, '最近結果', '記錄失敗: ' + str(e), status=1)
+
+
+def _hold_back_cancelled_row(sn):
+    # A cancelled episode must not come back with the next scan: a row that is
+    # still pending becomes 已跳過 (重置 undoes it). A finished row is left alone.
+    try:
+        if read_db(int(sn))['status'] == _db.STATUS_PENDING:
+            mark_db_skipped(sn)
+    except IndexError:
+        pass
+
+
+def cancel_task(sn):
+    """取消 on the dashboard. Returns 'stopping', 'removed', or None when it is not running."""
+    sn = int(sn)
+    if sn in state.tasks_progress_rate:
+        state.request_cancel(sn)
+        return 'stopping'
+    entry = state.pending_tasks.pop(sn, None)
+    if entry is None:
+        return None
+    # set the flag first: whoever holds the task looks at it before starting
+    state.request_cancel(sn, recorded=True)
+    _hold_back_cancelled_row(sn)
+    title = entry.get('name') or ''
+    if title and entry.get('episode'):
+        title += ' [' + str(entry['episode']) + ']'
+    record_outcome(sn, 'cancelled', title)
+    err_print(sn, '已取消', '尚未開始的任務已取消', status=1)
+    return 'removed'
+
+
+def finish_cancelled(sn, title='', retry=None):
+    """The task flagged by cancel_task has stopped: settle its row, history and flag."""
+    state.tasks_progress_rate.pop(int(sn), None)
+    if not state.cancel_recorded(sn):
+        _hold_back_cancelled_row(sn)
+        record_outcome(sn, 'cancelled', title, retry=retry)
+        err_print(sn, '已取消', '下載已取消', status=1)
+    state.clear_cancel(sn)
+
+
+def disk_space_problem():
+    """'' when a download may start, otherwise what is short. No network."""
+    need = float(settings['min_free_space_gb'] or 0)
+    if need <= 0:
+        return ''
+    for key, label in (('bangumi_dir', '下載'), ('temp_dir', '暫存')):
+        path = settings[key]
+        while not os.path.exists(path) and os.path.dirname(path) != path:
+            path = os.path.dirname(path)  # not created yet: ask its drive
+        try:
+            free = shutil.disk_usage(path).free / 1024 ** 3
+        except OSError:
+            continue  # an unreadable share says nothing about space
+        if free < need:
+            return '%s磁碟只剩 %.1f GB（下限 %g GB）：%s' % (label, free, need, settings[key])
+    return ''
+
+
+def pause_for_disk(problem):
+    if state.batch_download_paused:
+        return
+    state.pause('disk', problem)
+    err_print(0, '自動暫停', problem, no_sn=True, status=1)
+    if state.history is not None:
+        notify.send(settings['desktop_notify'], 'problem', '磁碟空間不足，已暫停', problem)
+
+
+def _exception_reason(e):
+    # the engine reports parse failures through sys.exit(1)
+    if isinstance(e, SystemExit):
+        return '解析失敗，可用「網站健檢」找出原因'
+    return str(e) or type(e).__name__
+
+
+def build_anime(sn, parent=None):
+    # `parent`: the one-off "all episodes" task this episode belongs to, so that
+    # cancelling it also stops the episode in progress.
+    anime = {'anime': None, 'failed': True, 'error': ''}
     try:
         ffmpeg = locate_ffmpeg()
         a = AnimeDownloader(sn, settings=settings, paths=_build_paths(), ffmpeg=ffmpeg,
                             cookies=cookies, on_progress=state.on_progress, logger=err_print,
-                            settings_writer=_persist_ads_time)
+                            settings_writer=_persist_ads_time,
+                            should_cancel=lambda: (state.is_cancelled(sn)
+                                                   or (parent is not None and state.cancel_recorded(parent))))
         anime['anime'] = a
         anime['failed'] = False
 
@@ -140,8 +258,10 @@ def build_anime(sn):
             anime['anime'].enable_danmu()
 
     except TryTooManyTimeError:
+        anime['error'] = '連線失敗次數過多'
         err_print(sn, '抓取失敗', '影片資訊抓取失敗!', status=1)
     except BaseException as e:
+        anime['error'] = _exception_reason(e)
         err_print(sn, '抓取失敗', '抓取影片資訊時發生未知錯誤: '+str(e), status=1)
         err_print(sn, '抓取異常', '異常詳情:\n'+traceback.format_exc(), status=1, display=False)
 
@@ -430,17 +550,33 @@ def redownload(sn):
 
     state.thread_limiter.acquire()
     try:
+        if state.is_cancelled(sn):
+            state.thread_limiter.release()
+            finish_cancelled(sn)
+            return OUTCOME_NEUTRAL
+        problem = disk_space_problem()
+        if problem:
+            state.thread_limiter.release()
+            err_print(sn, '重新下載', problem, status=1)
+            return OUTCOME_BLOCKED
         anime = build_anime(sn)
         if anime['failed']:
             state.thread_limiter.release()
             err_print(sn, '重新下載', '影片資訊抓取失敗, 取消', status=1)
+            record_outcome(sn, 'failed', reason=anime['error'])
             return OUTCOME_FAILED
         anime = anime['anime']
 
         result = None
+        reason = ''
         try:
             result = anime.download(settings['download_resolution'], classify=settings['classify_bangumi'])
+        except DownloadCancelled:
+            state.thread_limiter.release()
+            finish_cancelled(sn, anime.get_title())
+            return OUTCOME_NEUTRAL
         except BaseException as e:
+            reason = _exception_reason(e)
             err_print(sn, '重新下載異常', '發生未知錯誤: ' + str(e), status=1)
             err_print(sn, '重新下載異常', '異常詳情:\n' + traceback.format_exc(), status=1, display=False)
             anime.video_size = 0
@@ -454,8 +590,11 @@ def redownload(sn):
                 mark_db_skipped(sn, getattr(result, 'available', 0))
                 err_print(sn, '已跳過', (result.error or '不符合畫質設定')
                           + '. 已標記為跳過; 要重來請先調整畫質設定再按重置.', status=1)
+                record_outcome(sn, 'skipped', anime.get_title(), result.error or '不符合畫質設定')
                 return OUTCOME_NEUTRAL
             err_print(sn, '重新下載失敗', 'title=\"' + anime.get_title() + '\"', status=1)
+            record_outcome(sn, 'failed', anime.get_title(),
+                           reason or getattr(result, 'error', '') or '下載未產出檔案')
             return OUTCOME_FAILED
 
         try:
@@ -474,9 +613,11 @@ def redownload(sn):
         download_cd = threading.Thread(target=download_cd_counter)
         download_cd.start()
         err_print(sn, '重新下載完成', status=2)
+        record_outcome(sn, 'ok', anime.get_title())
         return OUTCOME_OK
     finally:
         state.redownloading.discard(sn)
+        state.clear_cancel(sn)
 
 
 def worker(sn, sn_info, realtime_show_file_size=False):
@@ -526,34 +667,67 @@ def worker(sn, sn_info, realtime_show_file_size=False):
     # =====download module =====
     state.thread_limiter.acquire()
     state.pending_tasks.pop(int(sn), None)
-    anime = build_anime(sn)
 
-    if anime['failed']:
+    def drop():
         state.queue.pop(sn)
         state.processing_queue.remove(sn)
         state.thread_limiter.release()
+        sys.exit(0)
+
+    # Every episode of a scan already has a worker waiting here, so the pause has
+    # to be honoured at this point too: otherwise the auto-pause guard trips and
+    # the whole backlog still goes out. The rows stay pending; the next scan after
+    # 繼續 / 立即檢查 picks them up again.
+    if state.is_cancelled(sn):
+        finish_cancelled(sn)
+        drop()
+    if state.batch_download_paused:
+        err_print(sn, '任務中止', '批次已暫停, 尚未開始的任務等恢復後再下載', status=1, display=False)
+        drop()
+    problem = disk_space_problem()
+    if problem:
+        pause_for_disk(problem)
+        drop()
+
+    anime = build_anime(sn)
+
+    # note_task_failure comes BEFORE the release: the next worker must already see
+    # the pause when it gets the slot.
+    if anime['failed']:
         err_print(sn, '任務失敗', '從任務列隊中移除, 等待下次更新重試.', status=1)
+        record_outcome(sn, 'failed', reason=anime['error'])
         note_task_failure('sn=' + str(sn) + ' 建立任務失敗 (解析或連線問題)')
+        state.queue.pop(sn)
+        state.processing_queue.remove(sn)
+        state.thread_limiter.release()
         sys.exit(1)
 
     anime = anime['anime']
 
     result = None
+    reason = ''
     try:
         result = anime.download(settings['download_resolution'], bangumi_tag=bangumi_tag, rename=rename,
                                 realtime_show_file_size=realtime_show_file_size, classify=settings['classify_bangumi'])
+    except DownloadCancelled:
+        finish_cancelled(sn, anime.get_title())
+        drop()
     except BaseException as e:
+        reason = _exception_reason(e)
         err_print(sn, '下載異常', '發生未知錯誤: '+str(e), status=1)
         err_print(sn, '下載異常', '異常詳情:\n'+traceback.format_exc(), status=1, display=False)
         anime.video_size = 0
 
     if anime.video_size < 5:
+        permanent = result is not None and getattr(result, 'permanent', False)
+        if not permanent:
+            note_task_failure('sn=' + str(sn) + ' 下載未產出檔案')
         state.queue.pop(sn)
         state.processing_queue.remove(sn)
         state.thread_limiter.release()
         if int(sn) in state.tasks_progress_rate.keys():
             del state.tasks_progress_rate[int(sn)]
-        if result is not None and getattr(result, 'permanent', False):
+        if permanent:
             # Not a failure -- this episode can never satisfy the current settings.
             # Give it a terminal db state so it stops being re-queued (and therefore
             # re-parsed) every cycle, and keep it OUT of the failure streak: a title
@@ -562,14 +736,18 @@ def worker(sn, sn_info, realtime_show_file_size=False):
             err_print(sn, '已跳過',
                       'title=' + anime.get_title() + ' ' + (result.error or '不符合畫質設定')
                       + '. 已標記為跳過, 不再重試; 要重來請到「資料庫」分頁按重置.', status=1)
+            record_outcome(sn, 'skipped', anime.get_title(), result.error or '不符合畫質設定')
             sys.exit(0)
         err_msg_detail = 'title=\"' + anime.get_title() + '\" 從任務列隊中移除, 等待下次更新重試.'
         err_print(sn, '任務失敗', err_msg_detail, status=1)
-        note_task_failure('sn=' + str(sn) + ' 下載未產出檔案')
+        record_outcome(sn, 'failed', anime.get_title(),
+                       reason or getattr(result, 'error', '') or '下載未產出檔案')
         sys.exit(1)
 
     state.record_success()  # a completed download clears the failure streak
     update_db(anime)
+    state.clear_cancel(sn)  # a 取消 that arrived after the last segment has nothing left to stop
+    record_outcome(sn, 'ok', anime.get_title())
     download_cd = threading.Thread(target=download_cd_counter)
     download_cd.start()
     # =====download module end =====
@@ -661,6 +839,8 @@ def check_tasks():
 
         if sn_dict[sn]['mode'] == 'all':
             for ep in episode_list:
+                if state.batch_download_paused:
+                    break  # the check at the top of the outer loop logs it and stops
                 try:
                     db = read_db(ep)
                     # Backstop for rows recorded before the filter existed (or under
@@ -676,6 +856,7 @@ def check_tasks():
                         new_anime = build_anime(ep)
                         if new_anime['failed']:
                             err_print(ep, '更新狀態', '更新數據失敗, 跳過等待下次檢查', status=1)
+                            note_task_failure('sn=' + str(ep) + ' 新集數解析失敗')
                             continue
                         new_anime = new_anime['anime']
                     insert_db(new_anime)
@@ -699,22 +880,75 @@ def check_tasks():
                     new_anime = build_anime(latest_sn)
                     if new_anime['failed']:
                         err_print(latest_sn, '更新狀態', '更新數據失敗, 跳過等待下次檢查', status=1)
+                        note_task_failure('sn=' + str(latest_sn) + ' 新集數解析失敗')
                         continue
                     new_anime = new_anime['anime']
                 insert_db(new_anime)
                 state.queue[latest_sn] = sn_dict[sn]
 
 
-def __download_only(sn, dl_resolution='', dl_save_dir='', realtime_show_file_size=False, classify=True):
+class _EpisodeBatch:
+    """The episodes of one one-off "all" task: they stop together when it is
+    cancelled or when too many of them fail in a row (same limit as the batch)."""
+
+    def __init__(self, sn, limit):
+        self.sn = sn
+        self.limit = limit
+        self.streak = 0
+
+    def stopped(self):
+        return self.cancelled() or bool(self.limit and self.streak >= self.limit)
+
+    def cancelled(self):
+        # `recorded` = the still-waiting row of the whole task was cancelled. The
+        # task shares its sn with one of its episodes; cancelling that episode's
+        # own progress row is not recorded up front and must not stop the rest.
+        return state.cancel_recorded(self.sn)
+
+    def note(self, ok):
+        self.streak = 0 if ok else self.streak + 1
+
+
+def __download_only(sn, dl_resolution='', dl_save_dir='', realtime_show_file_size=False, classify=True, batch=None):
     # download only, do not touch the database
     # Returns True when the file was downloaded, False when it gave up after the
     # retries, None for a permanent quality skip (not a failure). A parse failure
     # leaves through sys.exit(1) as before.
     state.thread_limiter.acquire()
     err_counter = 0
+    retry = {'kind': 'manual', 'options': {'mode': 'single', 'resolution': str(dl_resolution or ''),
+                                           'classify': bool(classify)}}
+    parent = batch.sn if batch else None
 
-    anime = build_anime(sn)
+    def cancelled(title=''):
+        # the whole-task flag stays up for the remaining episodes; whoever
+        # started the task clears it at the end
+        if batch and batch.cancelled():
+            state.tasks_progress_rate.pop(int(sn), None)
+        else:
+            finish_cancelled(sn, title, retry)
+        state.thread_limiter.release()
+
+    if batch and batch.stopped():
+        state.thread_limiter.release()
+        return None
+    if state.is_cancelled(sn):
+        cancelled()
+        return None
+    problem = disk_space_problem()
+    if problem:
+        err_print(sn, '下載中止', problem, status=1)
+        record_outcome(sn, 'failed', reason=problem, retry=retry)
+        if batch:
+            batch.note(False)
+        state.thread_limiter.release()
+        return False
+
+    anime = build_anime(sn, parent)
     if anime['failed']:
+        record_outcome(sn, 'failed', reason=anime['error'], retry=retry)
+        if batch:
+            batch.note(False)
         # Release before leaving: under the daemon the limiter is the SHARED one,
         # and a leaked permit would stall every later download until restart.
         state.thread_limiter.release()
@@ -722,12 +956,17 @@ def __download_only(sn, dl_resolution='', dl_save_dir='', realtime_show_file_siz
     anime = anime['anime']
 
     dl_result = None
+    reason = ''
     try:
         if dl_resolution:
             dl_result = anime.download(dl_resolution, dl_save_dir, realtime_show_file_size=realtime_show_file_size, classify=classify)
         else:
             dl_result = anime.download(settings['download_resolution'], dl_save_dir, realtime_show_file_size=realtime_show_file_size, classify=classify)
+    except DownloadCancelled:
+        cancelled(anime.get_title())
+        return None
     except BaseException as e:
+        reason = _exception_reason(e)
         err_print(sn, '下載異常', '發生未知異常: ' + str(e), status=1)
         err_print(sn, '下載異常', '異常詳情:\n'+traceback.format_exc(), status=1, display=False)
         anime.video_size = 0
@@ -737,13 +976,21 @@ def __download_only(sn, dl_resolution='', dl_save_dir='', realtime_show_file_siz
         # Retrying cannot change the available resolutions -- bail out immediately
         # instead of sleeping through three pointless attempts.
         err_print(sn, '已跳過', (dl_result.error or '不符合畫質設定'), status=1)
+        record_outcome(sn, 'skipped', anime.get_title(), dl_result.error or '不符合畫質設定', retry)
         state.thread_limiter.release()
         if int(sn) in state.tasks_progress_rate.keys():
             del state.tasks_progress_rate[int(sn)]
         return None
 
     while anime.video_size < 5:
+        if state.is_cancelled(sn) or (batch and batch.cancelled()):
+            cancelled(anime.get_title())
+            return None
         if err_counter >= 3:
+            record_outcome(sn, 'failed', anime.get_title(),
+                           reason or getattr(dl_result, 'error', '') or '下載未產出檔案', retry)
+            if batch:
+                batch.note(False)
             err_print(sn, '終止任務', 'title=' + anime.get_title()+' 任務失敗達三次! 終止任務!', status=1)
             state.thread_limiter.release()
             if int(sn) in state.tasks_progress_rate.keys():
@@ -761,14 +1008,22 @@ def __download_only(sn, dl_resolution='', dl_save_dir='', realtime_show_file_siz
                 # sys.exit, which used to skip the limiter release above
                 anime.renew()
                 if dl_resolution:
-                    anime.download(dl_resolution, dl_save_dir, realtime_show_file_size=realtime_show_file_size, classify=classify)
+                    dl_result = anime.download(dl_resolution, dl_save_dir, realtime_show_file_size=realtime_show_file_size, classify=classify)
                 else:
-                    anime.download(settings['download_resolution'], dl_save_dir, realtime_show_file_size=realtime_show_file_size, classify=classify)
+                    dl_result = anime.download(settings['download_resolution'], dl_save_dir, realtime_show_file_size=realtime_show_file_size, classify=classify)
+            except DownloadCancelled:
+                cancelled(anime.get_title())
+                return None
             except BaseException as e:
+                reason = _exception_reason(e)
                 err_print(sn, '下載異常', '發生未知異常: ' + str(e), status=1)
                 err_print(sn, '下載異常', '異常詳情:\n'+traceback.format_exc(), status=1, display=False)
                 anime.video_size = 0
 
+    state.clear_cancel(sn)
+    record_outcome(sn, 'ok', anime.get_title(), retry=retry)
+    if batch:
+        batch.note(True)
     download_cd = threading.Thread(target=download_cd_counter)
     download_cd.start()
     return True
@@ -867,6 +1122,11 @@ def __cui(sn, cui_resolution, cui_download_mode, cui_thread_limit, ep_range,
 
         anime = build_anime(sn)
         if anime['failed']:
+            if not get_info:
+                record_outcome(sn, 'failed', reason=anime['error'],
+                               retry={'kind': 'manual', 'options': {
+                                   'mode': cui_download_mode, 'resolution': str(cui_resolution or ''),
+                                   'classify': bool(classify)}})
             sys.exit(1)
         anime = anime['anime']
 
@@ -888,17 +1148,23 @@ def __cui(sn, cui_resolution, cui_download_mode, cui_thread_limit, ep_range,
 
         anime = build_anime(sn)
         if anime['failed']:
+            if not get_info:
+                record_outcome(sn, 'failed', reason=anime['error'],
+                               retry={'kind': 'manual', 'options': {
+                                   'mode': cui_download_mode, 'resolution': str(cui_resolution or ''),
+                                   'classify': bool(classify)}})
             sys.exit(1)
         anime = anime['anime']
 
         bangumi_list = list(anime.get_episode_list().values())
         bangumi_list.sort()
         tasks_counter = 0
+        batch = _EpisodeBatch(sn, int(settings['auto_pause_after_failures'] or 0))
         for anime_sn in bangumi_list:
             if get_info:
                 task = threading.Thread(target=__get_info_only, args=(anime_sn,))
             else:
-                task = threading.Thread(target=__download_only, args=(anime_sn, cui_resolution, cui_save_dir, realtime_show_file_size, classify))
+                task = threading.Thread(target=__download_only, args=(anime_sn, cui_resolution, cui_save_dir, realtime_show_file_size, classify, batch))
             task.daemon = True
             thread_tasks.append(task)
             task.start()
@@ -1174,6 +1440,8 @@ def _pause_message():
     # One line explaining WHY the batch is idle, for the daemon log.
     if state.pause_reason == 'startup':
         return '待命中 (啟動時不自動連線), 按「繼續」或「立即檢查」開始'
+    if state.pause_reason == 'disk':
+        return '已自動暫停: ' + state.pause_detail + '. 清出空間後按「繼續」'
     if state.pause_reason == 'failures':
         detail = ' 最後一次失敗: ' + state.last_failure if state.last_failure else ''
         return ('已自動暫停: 連續 ' + str(state.consecutive_failures) + ' 個任務失敗, 停止繼續請求以免加重異常.'
@@ -1188,11 +1456,14 @@ def note_task_failure(detail=''):
     # speed for hours because nothing tracked systematic failure.
     if state.record_failure(settings['auto_pause_after_failures'], detail):
         err_print(0, '自動暫停', _pause_message(), no_sn=True, status=1)
+        if state.history is not None:
+            notify.send(settings['desktop_notify'], 'problem', '批次已自動暫停',
+                        '連續 ' + str(state.consecutive_failures) + ' 個任務失敗。' + detail)
 
 
 def run_daemon():
     # Auto-download daemon + (optional) web dashboard.
-    global settings, sn_dict, danmu
+    global sn_dict
     if not acquire_single_instance():
         err_print(0, '啟動中止', '偵測到已有一個 AniGamerDownloader 正在執行, 請勿重複開啟', no_sn=True, status=1)
         return False
@@ -1235,13 +1506,17 @@ def run_daemon():
             if settings['read_sn_list_when_checking_update']:
                 sn_dict = Config.read_sn_list()
             if settings['read_config_when_checking_update']:
-                settings = Config.read_settings()
-            danmu = settings['danmu']
+                apply_settings(Config.read_settings())
             check_tasks()
             new_tasks_counter = 0
             if state.queue:
-                for task_sn in state.queue.keys():
+                # list(): workers remove their own entry while this is still looping
+                for task_sn in list(state.queue.keys()):
+                    if state.batch_download_paused:
+                        # tripped mid-scan: nothing new starts, the rows stay pending
+                        break
                     if task_sn not in state.processing_queue:
+                        state.clear_cancel(task_sn)  # a leftover from an earlier run
                         try:
                             rec = read_db(task_sn)
                             state.pending_tasks[int(task_sn)] = {
@@ -1250,8 +1525,8 @@ def run_daemon():
                             state.pending_tasks[int(task_sn)] = {'name': '', 'episode': str(task_sn)}
                         task = threading.Thread(target=worker, args=(task_sn, state.queue[task_sn]))
                         task.daemon = True
+                        state.processing_queue.append(task_sn)  # before start: the worker removes it
                         task.start()
-                        state.processing_queue.append(task_sn)
                         new_tasks_counter = new_tasks_counter + 1
                         err_print(task_sn, '加入任務列隊')
             info = '本次更新添加了 ' + str(new_tasks_counter) + ' 個新任務, 目前列隊中共有 ' + str(len(state.processing_queue)) + ' 個任務'

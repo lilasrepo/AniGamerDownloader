@@ -32,6 +32,36 @@ import time
 ETA_MIN_SECONDS = 5
 
 
+class ResizableLimiter:
+    """A counting semaphore whose size can change while permits are held.
+
+    Growing takes effect at once; shrinking lets the running holders finish and
+    simply hands out nothing new until fewer than the new size are held.
+    """
+
+    def __init__(self, size):
+        self._cond = threading.Condition()
+        self._size = max(1, int(size))
+        self._held = 0
+
+    def acquire(self):
+        with self._cond:
+            while self._held >= self._size:
+                self._cond.wait()
+            self._held += 1
+        return True
+
+    def release(self):
+        with self._cond:
+            self._held -= 1
+            self._cond.notify()
+
+    def resize(self, size):
+        with self._cond:
+            self._size = max(1, int(size))
+            self._cond.notify_all()
+
+
 class AppState:
     def __init__(self, *, multi_thread=1, multi_upload=3):
         # ----- progress / pending registries (were Config globals) -----
@@ -56,7 +86,9 @@ class AppState:
         # 'startup' -- came up idle on purpose (settings['start_paused']), no request made yet
         # 'user'    -- the operator pressed 暫停
         # 'failures'-- the auto-pause guard tripped after N consecutive failures
+        # 'disk'    -- not enough free space to start another download
         self.pause_reason = ''
+        self.pause_detail = ''              # extra text for the reason (currently only 'disk')
         self.consecutive_failures = 0
         self.last_failure = ''              # short human-readable reason for the most recent failure
         self.failure_locker = threading.Lock()
@@ -64,10 +96,30 @@ class AppState:
         # ----- task queues / limiters (were aniGamerPlus module globals) -----
         self.queue = {}                     # {sn: sn_info}; pending tasks
         self.processing_queue = []          # in-progress sn
-        self.thread_limiter = threading.Semaphore(multi_thread)   # download concurrency limiter
+        self.thread_limiter = ResizableLimiter(multi_thread)   # download concurrency limiter
         self.upload_limiter = threading.Semaphore(multi_upload)   # upload concurrency limiter
         self.redownloading = set()          # sn currently being re-fetched by Web "download now" (in-flight dedup)
         self.redownloading_locker = threading.Semaphore(1)
+
+        # ----- per-task cancel (取消) -----
+        self._cancel = {}                   # {sn: already recorded in the history?}
+        # core.history.HistoryStore, set by the web layer; None under the one-shot CLI
+        self.history = None
+
+    def request_cancel(self, sn, recorded=False):
+        self._cancel[int(sn)] = recorded
+
+    def is_cancelled(self, sn):
+        return int(sn) in self._cancel
+
+    def cancel_recorded(self, sn):
+        return self._cancel.get(int(sn), False)
+
+    def clear_cancel(self, sn):
+        self._cancel.pop(int(sn), None)
+
+    def cancelling(self):
+        return list(self._cancel)
 
     def record_failure(self, limit, detail=''):
         """Count one failed task; auto-pause the batch once ``limit`` is reached.
@@ -96,11 +148,12 @@ class AppState:
             self.consecutive_failures = 0
             self.last_failure = ''
 
-    def pause(self, reason):
-        """Pause the batch for ``reason`` ('user' / 'startup'); the failure streak is kept."""
+    def pause(self, reason, detail=''):
+        """Pause the batch for ``reason`` ('user' / 'startup' / 'disk'); the failure streak is kept."""
         with self.failure_locker:
             self.batch_download_paused = True
             self.pause_reason = reason
+            self.pause_detail = detail
 
     def clear_pause(self):
         # Resume: drop the pause AND the streak, so the guard gets a full N
@@ -108,6 +161,7 @@ class AppState:
         with self.failure_locker:
             self.batch_download_paused = False
             self.pause_reason = ''
+            self.pause_detail = ''
             self.consecutive_failures = 0
 
     def on_progress(self, sn, event):

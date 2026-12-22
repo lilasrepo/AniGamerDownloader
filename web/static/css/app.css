@@ -5,42 +5,45 @@
    ========================================================================== */
 
 :root {
-	/* Light-only theme: say so, so the UA's own surfaces (scrollbars, form
-	   controls, the date/file pickers) match instead of following a dark OS. */
-	color-scheme: light;
+	/* Every colour below is light-dark(<light>, <dark>) and follows color-scheme,
+	   as do the UA's own surfaces (scrollbars, form controls). <html data-theme>
+	   (設定 → 外觀) narrows it; auto follows the OS. */
+	color-scheme: light dark;
 
 	/* --- surfaces & ink ------------------------------------------------ */
-	--bg: #F7F4EE;
-	--surface: #FDFCF9;
-	--surface-2: #FFFFFF;
-	--surface-accent: #FBF3EF;   /* row highlight, tinted with --primary */
+	--bg: light-dark(#F7F4EE, #191714);
+	--surface: light-dark(#FDFCF9, #211E1A);
+	--surface-2: light-dark(#FFFFFF, #292520);
+	--surface-accent: light-dark(#FBF3EF, #2E231D);   /* row highlight, tinted with --primary */
 
-	--text: #16130F;
-	--text-2: #46403A;
-	--text-muted: #6E6558;
-	--text-faint: #776D5F;       /* 4.6:1 on --bg — still real text, so WCAG AA */
-	--text-on-dark: #F7F4EE;     /* text on the --text-coloured toast / tooltip */
+	--text: light-dark(#16130F, #EFE9DF);
+	--text-2: light-dark(#46403A, #D3CBBE);
+	--text-muted: light-dark(#6E6558, #ADA395);
+	--text-faint: light-dark(#776D5F, #9C9284);       /* 4.6:1 on --bg — still real text, so WCAG AA */
+	--text-on-dark: light-dark(#F7F4EE, #191714);     /* text on the --text-coloured toast / tooltip */
 
 	/* --- lines --------------------------------------------------------- */
-	--rule: #E0D9CC;             /* structural hairline (decorative) */
-	--rule-soft: #EFEAE0;        /* inner row divider (decorative) */
-	--line: #958B7C;             /* control border — 3:1 against the surface (WCAG 1.4.11) */
-	--line-soft: #D8D0C2;        /* hover-free border for non-control chrome (kbd) */
-	--track: #E4DDD1;            /* progress track */
-	--switch-off: #958B7C;       /* switch track when off — 3:1, it is the control's only edge */
+	--rule: light-dark(#E0D9CC, #37322B);             /* structural hairline (decorative) */
+	--rule-soft: light-dark(#EFEAE0, #2B2722);        /* inner row divider (decorative) */
+	--line: light-dark(#958B7C, #7D7466);             /* control border — 3:1 against the surface (WCAG 1.4.11) */
+	--line-soft: light-dark(#D8D0C2, #4A443B);        /* hover-free border for non-control chrome (kbd) */
+	--track: light-dark(#E4DDD1, #37322B);            /* progress track */
+	--switch-off: light-dark(#958B7C, #7D7466);       /* switch track when off — 3:1, it is the control's only edge */
 
 	/* --- accents ------------------------------------------------------- */
-	--primary: #B4441F;
-	--primary-hover: #8A3216;
-	--primary-soft: #DDBCB0;
-	--primary-text: #FFFFFF;
-	--danger: #A83A21;
-	--danger-soft: #DDBCB0;
-	--success: #1E6B45;
+	--primary: light-dark(#B4441F, #E8794F);
+	--primary-hover: light-dark(#8A3216, #F29A78);
+	--primary-soft: light-dark(#DDBCB0, #6B3A28);
+	--primary-text: light-dark(#FFFFFF, #191714);
+	--danger: light-dark(#A83A21, #EE8168);
+	--danger-soft: light-dark(#DDBCB0, #6B3A30);
+	--success: light-dark(#1E6B45, #6CC198);
 	/* focus indicator: solid --primary (5:1 on --bg), drawn as an outline so it
 	   survives Windows forced-colors mode (box-shadow does not) */
 	--focus: var(--primary);
-	--muted-num: #958B7C;        /* de-emphasised stat numerals — 3:1, large text */
+	--danger-solid: #A83A21;     /* background under white text, both themes */
+	--switch-thumb: #FFFFFF;
+	--muted-num: light-dark(#958B7C, #8C8273);        /* de-emphasised stat numerals — 3:1, large text */
 
 	/* --- icons --------------------------------------------------------- */
 	--icon-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M6.5 4l4 4-4 4' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
@@ -77,6 +80,9 @@
 		"Microsoft JhengHei", "PingFang TC", "Noto Sans CJK TC", system-ui, sans-serif;
 	--font-mono: "Cascadia Mono", Consolas, "SF Mono", ui-monospace, monospace;
 }
+
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
 
 /* ==========================================================================
    BASE
@@ -358,8 +364,8 @@ input[aria-invalid="true"] {
 .field select {
 	appearance: none;
 	padding-right: 2rem;
-	/* caret colour = --text-muted (a data: URI cannot read a custom property) */
-	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none' stroke='%236E6558' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6.5l4 4 4-4'/%3E%3C/svg%3E");
+	/* caret colour: 3:1 on both themes (a data: URI cannot read a custom property) */
+	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none' stroke='%238A7F70' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6.5l4 4 4-4'/%3E%3C/svg%3E");
 	background-repeat: no-repeat;
 	background-position: right 0.6rem center;
 	cursor: pointer;
@@ -428,7 +434,7 @@ input[aria-invalid="true"] {
 	left: 3px;
 	width: 0.9375rem;
 	height: 0.9375rem;
-	background: var(--surface-2);
+	background: var(--switch-thumb);
 	border-radius: 50%;
 	transition: transform 0.15s ease;
 }
@@ -698,7 +704,7 @@ input[aria-invalid="true"] {
 	transition: opacity 0.16s ease;
 }
 .toast.is-error {
-	background: var(--danger);
+	background: var(--danger-solid);
 	color: #FFFFFF;
 }
 .toast-msg { flex: 1 1 auto; min-width: 0; text-wrap: pretty; }
@@ -731,7 +737,7 @@ input[aria-invalid="true"] {
 	z-index: 69;
 	max-width: min(40rem, calc(100% - 3rem));
 	padding: 0.7rem 1rem;
-	background: var(--danger);
+	background: var(--danger-solid);
 	color: #FFFFFF;
 	border-radius: var(--radius);
 	font-size: var(--fs-sm);
@@ -1033,6 +1039,8 @@ dialog::backdrop { background: rgba(22, 19, 15, 0.42); }
 }
 
 .task-card-body { margin-top: 0.35rem; }
+.task-card-top { display: flex; align-items: flex-start; gap: var(--sp-3); }
+.task-card-top .task-card-header { flex: 1 1 auto; min-width: 0; }
 
 /* scheduled but not started: same row, no progress bar, visibly subordinate */
 .task-card.is-waiting .task-card-header {
@@ -1116,6 +1124,11 @@ dialog::backdrop { background: rgba(22, 19, 15, 0.42); }
 	border-bottom: 1px solid var(--rule-soft);
 }
 .queue-row:last-child { border-bottom: 0; }
+
+.queue-group-toggle { flex: 1 1 20rem; padding: 0; }
+.queue-group-list { margin-left: 1.8125rem; border-top: 1px solid var(--rule-soft); }
+.history-badge { flex: 0 0 4.5rem; }
+.history-reason { font-size: var(--fs-xs); color: var(--text-muted); overflow-wrap: anywhere; }
 
 .queue-main {
 	flex: 1 1 20rem;
@@ -1469,10 +1482,10 @@ dialog::backdrop { background: rgba(22, 19, 15, 0.42); }
 }
 
 /* ==========================================================================
-   探索 (catalog browser on the 片單 tab)
+   探索 (catalog browser)
    ========================================================================== */
 
-.explore { margin-top: var(--sp-7); container-type: inline-size; }
+.explore-body { container-type: inline-size; }
 
 .explore-views {
 	display: flex;
@@ -1548,6 +1561,60 @@ dialog::backdrop { background: rgba(22, 19, 15, 0.42); }
 	}
 }
 
+.explore-cover {
+	float: left;
+	width: 3rem;
+	height: auto;
+	margin-right: var(--sp-3);
+	border-radius: 3px;
+	background: var(--track);
+}
+
+/* ==========================================================================
+   追番清單 TABLE + UNSAVED-EDIT NOTES
+   ========================================================================== */
+
+.sn-toolbar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--sp-2) var(--sp-3);
+	margin-bottom: var(--sp-3);
+}
+.sn-toolbar .explore-views { margin-top: 0; }
+#sn_table { container-type: inline-size; color: var(--text-muted); }
+.sn-table { color: var(--text); }
+.sn-table tbody th { white-space: normal; font-weight: 600; overflow-wrap: anywhere; }
+.sn-table select,
+.sn-table input {
+	width: 100%;
+	min-width: 7rem;
+	min-height: 1.8125rem;
+	padding: 0 0.4rem;
+	background: var(--surface);
+	border: 1px solid var(--line);
+	border-radius: var(--radius);
+	color: var(--text);
+	font: inherit;
+}
+.sn-table select:focus-visible,
+.sn-table input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.sn-add { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.sn-add .inv-sn-input { flex: 1 1 12rem; font-family: var(--font-sans); }
+
+.dirty-note { font-size: var(--fs-sm); font-weight: 600; color: var(--primary); }
+.field-note { font-size: var(--fs-xs); line-height: 1.5; color: var(--primary); }
+.tab-dot {
+	display: inline-block;
+	width: 0.4375rem;
+	height: 0.4375rem;
+	margin-left: 0.3rem;
+	vertical-align: 0.35rem;
+	border-radius: 50%;
+	background: var(--primary);
+}
+[hidden] { display: none !important; }
+
 /* ==========================================================================
    READONLY COOKIE FIELD
    ========================================================================== */
@@ -1594,6 +1661,19 @@ dialog::backdrop { background: rgba(22, 19, 15, 0.42); }
 		color: var(--text-muted);
 	}
 	.inv-row-actions { justify-content: flex-start; flex-wrap: wrap; }
+}
+
+/* The 追番清單 table is narrow by design and stays a table down to 32rem (the
+   stacking above is meant for the wider library / 探索 tables). */
+@container (min-width: 32rem) {
+	.sn-table { display: table; }
+	.sn-table thead { display: table-header-group; }
+	.sn-table tbody { display: table-row-group; }
+	.sn-table tr, .sn-table tbody tr { display: table-row; width: auto; padding: 0; }
+	.sn-table thead th { display: table-cell; width: auto; padding: 0.35rem 0.6rem; }
+	.sn-table tbody th, .sn-table td { display: table-cell; width: auto; padding: 0.35rem 0.6rem; border-bottom: 1px solid var(--rule-soft); }
+	.sn-table td[data-label]::before { content: none; }
+	.sn-table td.inv-row-actions { text-align: right; }
 }
 
 @media (max-width: 40rem) {

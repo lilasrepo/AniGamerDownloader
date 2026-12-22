@@ -28,6 +28,10 @@ class ProgressEvent:
     done: bool = False
 
 
+class DownloadCancelled(Exception):
+    """The operator cancelled this download (raised out of ``AnimeDownloader.download``)."""
+
+
 @dataclass
 class DownloadResult:
     """Outcome of an :meth:`AnimeDownloader.download` call.

@@ -11,6 +11,7 @@ let cache = null;         // last /catalog/cache snapshot
 let tracked = new Set();  // sns already in sn_list
 let view = 'schedule';
 let listQuery = { tags: '全部', category: '全部', target: '全部', sort: 2, page: 1 };
+let day = null;           // weekday shown in 本季新番 ('' = all); null = not chosen yet
 let listResult = null;    // last loaded 熱門榜 page
 let batch = null;         // { cancelled } while a 查評分 batch runs
 let fullTimer = null;
@@ -108,10 +109,10 @@ async function lookupMeta(item, force) {
 }
 
 async function followItem(item, button) {
-	// the 追番清單 editor above may hold unsaved edits; saving them later would
+	// the 追番清單 editor on the 片單 tab may hold unsaved edits; saving them later would
 	// overwrite this addition, so ask for them to be settled first
 	if (deps.snListDirty && deps.snListDirty()) {
-		deps.showToast('追番清單有尚未儲存的修改。請先按「儲存清單」，再加入追番。', 'error');
+		deps.showToast('追番清單有尚未儲存的修改。請先到「片單」儲存或放棄修改，再加入追番。', 'error');
 		return;
 	}
 	button.disabled = true;
@@ -200,6 +201,24 @@ function followCell(item) {
 	return td;
 }
 
+// Cover image, only when 設定 → 探索顯示封面 is on: the browser fetches it from the
+// site's image host, lazily and without a referrer. Decorative, so alt="".
+function coverFor(item) {
+	if (!deps.covers || !deps.covers()) return null;
+	const url = item.image || (metaFor(item) || {}).thumbnail;
+	if (!/^https:\/\//.test(url || '')) return null;
+	const img = el('img', 'explore-cover');
+	img.loading = 'lazy';
+	img.decoding = 'async';
+	img.referrerPolicy = 'no-referrer';
+	img.alt = '';
+	img.width = 48;
+	img.height = 67;
+	img.addEventListener('error', () => img.remove());
+	img.src = url;
+	return img;
+}
+
 // columns: [[header, (item) => text], ...]; first column is the row header
 function makeTable(caption, columns, items) {
 	const table = el('table', 'inv-table explore-table');
@@ -219,7 +238,11 @@ function makeTable(caption, columns, items) {
 		const tr = el('tr');
 		columns.forEach(([h, get], i) => {
 			const cell = el(i === 0 ? 'th' : 'td', null, get(item));
-			if (i === 0) cell.scope = 'row';
+			if (i === 0) {
+				cell.scope = 'row';
+				const cover = coverFor(item);
+				if (cover) cell.prepend(cover);
+			}
 			else cell.dataset.label = h;
 			tr.appendChild(cell);
 		});
@@ -257,7 +280,20 @@ function renderSchedule(box) {
 		if (!d) { d = { name: i.weekday, items: [] }; days.push(d); }
 		d.items.push(i);
 	});
-	days.forEach((d) => {
+	if (day === null) {
+		const today = '週' + '日一二三四五六'[new Date().getDay()];
+		day = days.some((d) => d.name === today) ? today : '';
+	}
+	const picker = el('div', 'explore-views');
+	picker.setAttribute('role', 'group');
+	picker.setAttribute('aria-label', '播出日');
+	[['', '全部']].concat(days.map((d) => [d.name, d.name])).forEach(([value, label]) => {
+		const b = btn(label, 'btn-secondary', () => { day = value; render(); });
+		b.setAttribute('aria-pressed', day === value ? 'true' : 'false');
+		picker.appendChild(b);
+	});
+	box.appendChild(picker);
+	days.filter((d) => !day || d.name === day).forEach((d) => {
 		const head = el('div', 'explore-day-head');
 		head.appendChild(el('h3', null, d.name));
 		head.appendChild(el('span', 'meta', d.items.length + ' 部'));
@@ -479,7 +515,7 @@ function render() {
 	});
 }
 
-// Called when the 片單 tab opens. Reads only the local cache, never the site.
+// Called when the 探索 tab opens. Reads only the local cache, never the site.
 export async function openExplore() {
 	try {
 		await Promise.all([loadCache(), refreshTracked()]);

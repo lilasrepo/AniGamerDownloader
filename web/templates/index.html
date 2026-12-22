@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-Hant">
+<html lang="zh-Hant" data-theme="{{ theme }}">
 	<head>
 		<meta charset="utf-8">
 		<meta name="viewport" content="width=device-width, initial-scale=1">
-		<meta name="color-scheme" content="light">
+		<meta name="color-scheme" content="light dark">
 		<link rel="shortcut icon" href="../static/img/AniGamerDownloader.ico" type="image/x-icon">
 		<link rel="stylesheet" href="../static/css/app.css">
 		<title>AniGamerDownloader控制臺</title>
@@ -16,8 +16,9 @@
 			<nav class="tabs" aria-label="主導覽">
 				<a class="tab" href="#dashboard" id="tab-dashboard" aria-current="page">儀表板</a>
 				<a class="tab" href="#queue" id="tab-queue">片單</a>
+				<a class="tab" href="#explore" id="tab-explore">探索</a>
 				<a class="tab" href="#library" id="tab-library">資料庫</a>
-				<a class="tab" href="#settings" id="tab-settings">設定</a>
+				<a class="tab" href="#settings" id="tab-settings">設定<span id="settings_dot" class="tab-dot" hidden><span class="sr-only">（有未儲存的變更）</span></span></a>
 			</nav>
 			<div class="topbar-spacer"></div>
 			<div class="topbar-actions">
@@ -84,7 +85,7 @@
 								<button id="checkNowBtn" type="button" class="btn btn-primary" disabled
 									data-tip="立即掃描一次片單 (sn_list)，跳過剩餘的等待時間，馬上檢查有沒有新集數要下載。">立即檢查</button>
 								<button id="batchToggleBtn" type="button" class="btn btn-secondary" disabled
-									data-tip="暫停：停止排入新的下載任務（已經在下載的會繼續跑完）。繼續：恢復自動排程。只影響「要不要找新任務」，不會中斷進行中的下載。">—</button>
+									data-tip="暫停：停止排入新的下載任務，還沒開始的也會停下（正在下載的會跑完）。繼續：恢復自動排程。只影響「要不要找新任務」，不會中斷進行中的下載。">—</button>
 								<button id="doctorBtn" type="button" class="btn btn-secondary tip-end"
 									data-tip="網站健檢：對動畫瘋發出一次真實解析請求，逐步檢查「頁面解析 → deviceid → token → 播放清單」是否正常。網站改版導致下載失敗時，用來定位是哪一步壞掉。不會自動排程，只在你按下時執行一次。">網站健檢</button>
 							</div>
@@ -98,6 +99,17 @@
 				</div>
 
 				<div class="dash-stack">
+					<div>
+						<div class="block-head">
+							<h2>進行中</h2>
+						</div>
+						<div class="task-card" id="no_task">
+							<div class="task-card-header">目前沒有進行中的任務</div>
+							<div class="task-card-body">按「立即檢查」掃描片單，或到「片單」分頁加入單次任務。</div>
+						</div>
+						<ul id="task_info_panel" class="task-list" aria-label="進行中的任務"></ul>
+					</div>
+
 					<div id="queue_section" hidden>
 						<div class="block-head">
 							<h2>下載佇列</h2>
@@ -110,15 +122,15 @@
 						<ul id="queue_list" class="queue-list" aria-label="下載佇列"></ul>
 					</div>
 
-					<div>
+					<div id="history_section" hidden>
 						<div class="block-head">
-							<h2>進行中</h2>
+							<h2>最近結果</h2>
+							<span class="meta" id="history_count"></span>
+							<span class="block-head-spacer"></span>
+							<button id="historyMoreBtn" type="button" class="btn btn-secondary btn-sm" aria-expanded="false">顯示全部</button>
+							<button id="historyClearBtn" type="button" class="btn btn-danger btn-sm">清除紀錄</button>
 						</div>
-						<div class="task-card" id="no_task">
-							<div class="task-card-header">目前沒有進行中的任務</div>
-							<div class="task-card-body">按「立即檢查」掃描片單，或到「片單」分頁加入單次任務。</div>
-						</div>
-						<ul id="task_info_panel" class="task-list" aria-label="進行中的任務"></ul>
+						<ul id="history_list" class="queue-list" aria-label="最近結果"></ul>
 					</div>
 
 					<div id="log_section" class="log-section">
@@ -142,11 +154,30 @@
 							<span class="note">每次批次檢查都會重新讀取</span>
 						</div>
 						<div class="section" style="margin-top: var(--sp-4)">
-							<textarea id="sn_list" rows="16" spellcheck="false" autocapitalize="off" aria-labelledby="snListHeading"></textarea>
+							<div class="sn-toolbar">
+								<div class="explore-views" role="group" aria-label="編輯方式">
+									<button type="button" class="btn btn-secondary btn-sm" data-sn-view="table" aria-pressed="true">表格</button>
+									<button type="button" class="btn btn-secondary btn-sm" data-sn-view="text" aria-pressed="false">文字</button>
+								</div>
+								<span id="sn_dirty" class="dirty-note" role="status"></span>
+								<span class="block-head-spacer"></span>
+								<button id="snListRevert" type="button" class="btn btn-secondary btn-sm" disabled>放棄修改</button>
+								<button id="snListSubmit" type="button" class="btn btn-primary btn-sm">儲存清單</button>
+							</div>
+							<div id="sn_table_view">
+								<div id="sn_table"></div>
+								<div class="sn-add">
+									<input id="sn_add_link" type="text" class="inv-sn-input" placeholder="影片連結或 sn" aria-label="要追的影片連結或 sn"
+										autocomplete="off" spellcheck="false" autocapitalize="off">
+									<input id="sn_add_name" type="text" class="inv-sn-input" placeholder="番名（備註，可留空）" aria-label="番名備註" autocomplete="off">
+									<button id="snAddBtn" type="button" class="btn btn-secondary">新增一列</button>
+								</div>
+							</div>
+							<textarea id="sn_list" hidden rows="16" spellcheck="false" autocapitalize="off" aria-labelledby="snListHeading"></textarea>
 							<div role="status">
 								<pre id="sn_list_warnings" class="doctor-result" hidden></pre>
 							</div>
-							<div class="actions actions-top">
+							<div class="actions actions-top" id="sn_legend" hidden>
 								<dl class="legend">
 									<dt>all</dt><dd>下載全部集數</dd>
 									<dt>latest</dt><dd>只下載最新一集</dd>
@@ -155,8 +186,6 @@
 									<dt>&lt;番名&gt;</dt><dd>自訂番劇目錄名</dd>
 									<dt>#</dt><dd>之後的文字為註解</dd>
 								</dl>
-								<span style="flex:1 1 auto"></span>
-								<button id="snListSubmit" type="button" class="btn btn-primary">儲存清單</button>
 							</div>
 						</div>
 					</div>
@@ -202,23 +231,25 @@
 						</div>
 					</div>
 				</div>
+			</section>
 
-				<!-- 探索: browse the site's public catalog. Every read is a button
-				     press (anonymous, 3 s apart, cached) — opening this tab only
-				     shows what is already cached. -->
-				<section class="explore" aria-labelledby="exploreHeading">
-					<div class="panel-head">
-						<h2 id="exploreHeading">探索</h2>
-						<span class="note">匿名讀取公開頁面，只在你按下時發出請求，每次間隔 3 秒</span>
-					</div>
-					<div class="explore-views" role="group" aria-label="探索來源">
-						<button type="button" class="btn btn-secondary" data-explore-view="schedule" aria-pressed="true">本季新番</button>
-						<button type="button" class="btn btn-secondary" data-explore-view="popular" aria-pressed="false">熱門榜</button>
-						<button type="button" class="btn btn-secondary" data-explore-view="full" aria-pressed="false">完整目錄（歷年）</button>
-					</div>
-					<p id="explore_status" class="explore-status" role="status"></p>
-					<div id="explore_body" class="explore-body"></div>
-				</section>
+			<!-- ====================== Explore ======================
+			     Browse the site's public catalog. Every read is a button press
+			     (anonymous, 3 s apart, cached) — opening this tab only shows what
+			     is already cached. -->
+			<section class="panel explore" id="panel-explore" aria-labelledby="h-explore">
+				<h1 class="sr-only" id="h-explore" tabindex="-1">探索</h1>
+				<div class="panel-head">
+					<h2>探索</h2>
+					<span class="note">匿名讀取公開頁面，只在你按下時發出請求，每次間隔 3 秒</span>
+				</div>
+				<div class="explore-views" role="group" aria-label="探索來源">
+					<button type="button" class="btn btn-secondary" data-explore-view="schedule" aria-pressed="true">本季新番</button>
+					<button type="button" class="btn btn-secondary" data-explore-view="popular" aria-pressed="false">熱門榜</button>
+					<button type="button" class="btn btn-secondary" data-explore-view="full" aria-pressed="false">完整目錄（歷年）</button>
+				</div>
+				<p id="explore_status" class="explore-status" role="status"></p>
+				<div id="explore_body" class="explore-body"></div>
 			</section>
 
 			<!-- ====================== Library (db inventory) ====================== -->
@@ -228,7 +259,7 @@
 					<h2>下載紀錄</h2>
 					<span class="note">對照資料庫與硬碟實際檔案</span>
 				</div>
-				<p class="intro" style="margin-top: var(--sp-4)">重新整理會掃描檔案是否存在（快）；深度驗證會對「已下載」的檔案跑 ffprobe 檢查完整性（慢）。缺檔或不完整者可單集或整部重置／立即重新下載。</p>
+				<p class="intro" style="margin-top: var(--sp-4)">重新整理會掃描檔案是否存在（快）；深度驗證會對「已下載」的檔案跑 ffprobe 檢查完整性（慢）。「加入未完成」只會把缺檔、可疑、損毀與尚未下載的集數放進佇列。</p>
 				<div class="inv-actions">
 					<span id="inv_summary" class="inv-summary"></span>
 					<search class="inv-search">
@@ -294,6 +325,7 @@
 									<option value="360">360P</option>
 									<option value="0">不設限</option>
 								</select>
+								<span id="min_res_note" class="field-note" hidden>「鎖定解析度」關閉時不生效：cookie 失效後的 360P 也會被存下來。</span>
 							</label>
 							<label class="field" for="default_download_mode">
 								<span class="field-label">預設下載模式</span>
@@ -329,6 +361,11 @@
 								<input id="auto_pause_after_failures" type="number" required min="0" step="1" placeholder="次數，0=關閉">
 							</label>
 
+							<label class="field" data-tip="下載或暫存磁碟的剩餘空間低於這個數字時，不開始新的下載，並暫停自動批次。填 0 關閉檢查。" for="min_free_space_gb">
+								<span class="field-label">最低剩餘空間（GB）</span>
+								<input id="min_free_space_gb" type="number" required min="0" step="1" placeholder="GB，0=不檢查">
+							</label>
+
 							<div class="sgroup-divider"></div>
 
 							<label class="field switch" for="lock_resolution">
@@ -355,6 +392,10 @@
 								<span class="field-label">建立番劇資料夾</span>
 								<span class="switch-control"><input id="classify_bangumi" type="checkbox" role="switch"><span class="slider"></span></span>
 							</label>
+							<label class="field switch" data-tip="例如「作品名\Season 2\」。需開啟「建立番劇資料夾」。改動只影響之後的下載。" for="classify_season">
+								<span class="field-label">再依季分資料夾</span>
+								<span class="switch-control"><input id="classify_season" type="checkbox" role="switch"><span class="slider"></span></span>
+							</label>
 							<label class="field switch span-2" data-tip="開啟後，程式啟動時不會對外發出任何請求（含網站與版本檢查），停在待命狀態，直到你在儀表板按「繼續」或「立即檢查」。" for="start_paused">
 								<span class="field-label">啟動時保持離線，等我按下繼續</span>
 								<span class="switch-control"><input id="start_paused" type="checkbox" role="switch"><span class="slider"></span></span>
@@ -377,6 +418,10 @@
 							<label class="field switch" for="add_resolution_to_video_filename">
 								<span class="field-label">檔名添加解析度</span>
 								<span class="switch-control"><input id="add_resolution_to_video_filename" type="checkbox" role="switch"><span class="slider"></span></span>
+							</label>
+							<label class="field switch" data-tip="檔名使用「作品名[S01E01]」格式。改動只影響之後的下載。" for="plex_naming">
+								<span class="field-label">Plex 命名（S01E01）</span>
+								<span class="switch-control"><input id="plex_naming" type="checkbox" role="switch"><span class="slider"></span></span>
 							</label>
 							<label class="field" for="customized_video_filename_prefix">
 								<span class="field-label">影片檔名前綴</span>
@@ -412,7 +457,7 @@
 						<dl class="sn-help">
 							<dt>注意</dt>
 							<dd>目前 cookie 內容以遮罩顯示（只露出每個值的頭尾各兩碼）；若要更新，請直接貼上完整新值再儲存。</dd>
-							<dd>留空儲存會清除 cookie（改用免費帳號，僅能下載低畫質）。</dd>
+							<dd>文字框留空時只會儲存 UA，不會動到 cookie。要改用遊客身分（僅低畫質）請按「清除 Cookie」。</dd>
 						</dl>
 
 						<div class="grid">
@@ -436,17 +481,38 @@
 						<div class="actions">
 							<button id="cookieSubmit" type="button" class="btn btn-primary">儲存 Cookie 與 UA</button>
 							<button id="cookieReloadBtn" type="button" class="btn btn-secondary">重新載入 Cookie</button>
+							<button id="cookieClearBtn" type="button" class="btn btn-danger">清除 Cookie</button>
 						</div>
 					</div>
 				</details>
 
 				<details class="sgroup">
 					<summary class="sgroup-head">
-						<span class="sgroup-title">系統與日誌</span>
+						<span class="sgroup-title">系統與外觀</span>
 						<span class="sgroup-summary" id="sum_system"></span>
 					</summary>
 					<div class="sgroup-body">
 						<div class="grid">
+							<label class="field" for="theme">
+								<span class="field-label">外觀</span>
+								<select id="theme">
+									<option value="auto">跟隨系統</option>
+									<option value="light">淺色</option>
+									<option value="dark">深色</option>
+								</select>
+							</label>
+							<label class="field" for="desktop_notify">
+								<span class="field-label">Windows 通知</span>
+								<select id="desktop_notify">
+									<option value="all">完成與問題都通知</option>
+									<option value="problems">只通知失敗與自動暫停</option>
+									<option value="off">關閉</option>
+								</select>
+							</label>
+							<label class="field switch" data-tip="開啟後，「探索」的列表會從網站的圖片伺服器載入封面，因此會多出對外連線。預設關閉。" for="explore_covers">
+								<span class="field-label">探索顯示封面</span>
+								<span class="switch-control"><input id="explore_covers" type="checkbox" role="switch"><span class="slider"></span></span>
+							</label>
 							<label class="field switch" for="check_latest_version">
 								<span class="field-label">啟動時檢查更新</span>
 								<span class="switch-control"><input id="check_latest_version" type="checkbox" role="switch"><span class="slider"></span></span>
@@ -472,6 +538,7 @@
 				</details>
 
 				<div class="actionbar">
+					<span id="settings_dirty" class="dirty-note" role="status"></span>
 					<p class="hint">備份含帳號 cookie（機密），請妥善保管、勿外流；換電腦時可用它還原設定、清單與下載紀錄。</p>
 					<a class="btn btn-secondary tip-end" href="/backup" download
 						data-tip="下載一份包含 config.json、cookie.txt、sn_list.txt 與下載紀錄資料庫的 zip，可在換電腦時還原。內含帳號 cookie（機密），請妥善保管。">備份資料 (zip)</a>
@@ -521,7 +588,7 @@
 					</dl>
 
 					<h3>二、編輯片單（sn_list）</h3>
-					<p>「<strong>片單</strong>」分頁的追番清單就是自動追番的來源。每行一部番劇：</p>
+					<p>「<strong>片單</strong>」分頁的追番清單就是自動追番的來源。平常用表格編輯即可；切到「文字」可直接編輯原始內容，每行一部番劇：</p>
 					<ol class="help-list">
 						<li>從動畫播放頁網址 <code>?sn=</code> 後面的數字就是該集的 <strong>sn 碼</strong>。</li>
 						<li>每行格式：<code>sn碼 下載模式 &lt;自訂番名&gt; #註解</code>，後三者皆可省略。</li>

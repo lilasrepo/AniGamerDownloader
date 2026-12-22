@@ -44,7 +44,7 @@ from urllib.parse import quote
 
 from core.danmu import Danmu
 from core.logging import err_print as _default_err_print, dump_diag
-from core.types import DownloadResult, ProgressEvent
+from core.types import DownloadResult, ProgressEvent, DownloadCancelled
 from core import config as _config
 
 
@@ -102,8 +102,10 @@ def _random_string(num):
 class AnimeDownloader:
     def __init__(self, sn, *, settings, paths, ffmpeg, cookies,
                  on_progress=None, logger=None, settings_writer=None,
-                 debug_mode=False):
+                 debug_mode=False, should_cancel=None):
         self._settings = settings
+        self._should_cancel = should_cancel or (lambda: False)
+        self._fail_reason = ''
         self._cookie_store = cookies
         self._cookies = cookies.read()
         self._paths = paths
@@ -815,6 +817,15 @@ class AnimeDownloader:
         temp_filename = _config.legalize_filename(temp_filename)
         return temp_filename
 
+    def __stop_segments_if_cancelled(self, temp_dir):
+        if self._should_cancel():
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            raise DownloadCancelled()
+
+    def __raise_if_cancelled(self):
+        if self._should_cancel():
+            raise DownloadCancelled()
+
     def __segment_download_mode(self, resolution=''):
         # set the file storage path
         filename = self.__get_filename(resolution)
@@ -880,6 +891,10 @@ class AnimeDownloader:
 
             # display completion percentage
             nonlocal finished_chunk_counter
+            if self._should_cancel():
+                # the task row is gone; a late percentage would bring it back
+                limiter.release()
+                return
             finished_chunk_counter = finished_chunk_counter + 1
             progress_rate = float(finished_chunk_counter / total_chunk_num * 100)
             progress_rate = round(progress_rate, 2)
@@ -899,6 +914,7 @@ class AnimeDownloader:
 
         chunk_tasks_list = []
         for chunk in chunk_list:
+            self.__stop_segments_if_cancelled(temp_dir)
             chunk_uri = url_path + '/' + chunk
             task = threading.Thread(target=download_chunk, args=(chunk_uri,))
             chunk_tasks_list.append(task)
@@ -908,8 +924,10 @@ class AnimeDownloader:
 
         for task in chunk_tasks_list:  # wait for all tasks to finish
             while True:
+                self.__stop_segments_if_cancelled(temp_dir)
                 if failed_flag:
                     self._log(self._sn, '下載失敗', filename, status=1)
+                    self._fail_reason = '影片分段下載失敗'
                     self.video_size = 0
                     return
                 if task.is_alive():
@@ -953,7 +971,17 @@ class AnimeDownloader:
 
         # run ffmpeg
         run_ffmpeg = subprocess.Popen(ffmpeg_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=(0x08000000 if os.name == 'nt' else 0))
-        run_ffmpeg.communicate()
+        ffmpeg_err = run_ffmpeg.communicate()[1]
+        if run_ffmpeg.returncode != 0:
+            # a merge that died half way still leaves a playable-looking file behind
+            tail = ffmpeg_err.decode('utf-8', 'replace').strip()[-300:]
+            self._log(self._sn, '下載失敗', filename + ' 合併失敗 ffmpeg_return_code='
+                      + str(run_ffmpeg.returncode) + ' ' + tail, status=1)
+            self._fail_reason = '合併失敗 (ffmpeg 回傳 ' + str(run_ffmpeg.returncode) + ')'
+            self.video_size = 0
+            if os.path.exists(merging_file):
+                os.remove(merging_file)
+            return
         # record file size in MB
         self.video_size = int(os.path.getsize(merging_file) / float(1024 * 1024))
         # rename
@@ -1010,6 +1038,9 @@ class AnimeDownloader:
             time_counter = 1
             pre_temp_file_size = 0
             while run_ffmpeg.poll() is None:
+                if self._should_cancel():
+                    run_ffmpeg.kill()
+                    return
 
                 if self.realtime_show_file_size:
                     # show file size in real time
@@ -1042,6 +1073,7 @@ class AnimeDownloader:
         ffmpeg_checker.start()
         run = run_ffmpeg.communicate()
         return_str = str(run[1])
+        self.__raise_if_cancelled()
 
         if self.realtime_show_file_size:
             sys.stdout.write('\n')
@@ -1068,6 +1100,8 @@ class AnimeDownloader:
             err_msg_detail = filename + ' ffmpeg_return_code=' + str(
                 run_ffmpeg.returncode) + ' Bad segment=' + str(return_str.find('Failed to open segment'))
             self._log(self._sn, '下載失敗', err_msg_detail, status=1)
+            self._fail_reason = 'ffmpeg 下載失敗 (回傳 ' + str(run_ffmpeg.returncode) + ')'
+            self.video_size = 0
 
     def download(self, resolution='', save_dir='', bangumi_tag='', realtime_show_file_size=False, rename='', classify=True):
         self.realtime_show_file_size = realtime_show_file_size
@@ -1183,6 +1217,8 @@ class AnimeDownloader:
             self._log(self._sn, '任務狀態', err_msg_detail, status=1)
         self.video_resolution = int(resolution)
 
+        self.__raise_if_cancelled()
+        self._fail_reason = ''
         # parsing complete, start downloading
         self._on_progress(int(self._sn), ProgressEvent(status='正在下載'))
         self._on_progress(int(self._sn), ProgressEvent(filename=self.get_filename()))
@@ -1194,6 +1230,10 @@ class AnimeDownloader:
 
         # task complete, remove from the task progress table
         self._on_progress(int(self._sn), ProgressEvent(done=True))
+
+        if self._fail_reason:
+            # nothing was produced: no danmaku, and no "下載完成" push below
+            return DownloadResult(path='', size=0, resolution=0, ok=False, error=self._fail_reason)
 
         # download danmaku
         if self._danmu:
