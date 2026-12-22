@@ -439,6 +439,19 @@ def _config_ua():
         return None
 
 
+CHILD_LOG_MAX = 1024 * 1024
+
+
+def _rotate_child_log(path):
+    # Runs before the child opens the log, keeping one older file. The access log
+    # grows with every dashboard poll and the daily-log rotation skips this file.
+    try:
+        if os.path.getsize(path) > CHILD_LOG_MAX:
+            os.replace(path, path + '.1')
+    except OSError:
+        pass    # missing, or held open by a running instance
+
+
 def main():
     host, port = _dashboard_target()
 
@@ -449,6 +462,7 @@ def main():
     log_path = os.path.join(_ROOT, 'data', 'logs', 'desktop-child.log')
     try:
         os.makedirs(os.path.dirname(log_path), exist_ok=True)
+        _rotate_child_log(log_path)
         log_f = open(log_path, 'a', encoding='utf-8')
     except OSError:
         pass

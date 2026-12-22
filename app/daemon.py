@@ -96,13 +96,11 @@ def locate_ffmpeg():
     if check_ffmpeg.stdout.readlines():  # check whether ffmpeg is on the system path
         _ffmpeg_path = 'ffmpeg'
     else:
-        if 'Windows' in platform.system():
-            _ffmpeg_path = os.path.join(working_dir, 'ffmpeg.exe')
-        else:
-            _ffmpeg_path = os.path.join(working_dir, 'ffmpeg')
-        if not os.path.exists(_ffmpeg_path):
+        local = os.path.join(working_dir, 'ffmpeg.exe' if 'Windows' in platform.system() else 'ffmpeg')
+        if not os.path.exists(local):
             err_print(0, '本項目依賴於ffmpeg, 但ffmpeg未找到', status=1, no_sn=True)
-            raise FileNotFoundError  # raise an exception if ffmpeg is not found in the local directory either
+            raise FileNotFoundError  # nothing is cached, so the next task looks again
+        _ffmpeg_path = local
     return _ffmpeg_path
 
 

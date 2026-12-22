@@ -252,6 +252,34 @@ class OneOffAll(DaemonCase):
         self.assertEqual(len(self.requests), 1 + 5)
 
 
+class LocateFfmpeg(DaemonCase):
+    def test_a_failed_lookup_is_not_remembered(self):
+        missing = mock.Mock()
+        missing.stdout.readlines.return_value = []
+        local = os.path.join(daemon.working_dir, 'ffmpeg.exe' if os.name == 'nt' else 'ffmpeg')
+        with mock.patch.object(daemon, '_ffmpeg_path', None), \
+                mock.patch.object(daemon.subprocess, 'Popen', return_value=missing):
+            for _ in range(2):
+                with self.assertRaises(FileNotFoundError):
+                    daemon.locate_ffmpeg()
+            open(local, 'wb').close()
+            self.addCleanup(os.remove, local)
+            self.assertEqual(daemon.locate_ffmpeg(), local)
+
+
+class ChildLog(unittest.TestCase):
+    def test_only_an_oversized_log_is_rotated(self):
+        from shells import desktop
+        path = os.path.join(tests.make_tmpdir(self), 'desktop-child.log')
+        desktop._rotate_child_log(path)     # missing file: no error
+        for size, rotated in ((10, False), (desktop.CHILD_LOG_MAX + 1, True)):
+            with open(path, 'wb') as f:
+                f.write(b'x' * size)
+            desktop._rotate_child_log(path)
+            self.assertEqual(os.path.exists(path + '.1'), rotated)
+            self.assertEqual(os.path.exists(path), not rotated)
+
+
 class WebRoutes(DaemonCase):
     def setUp(self):
         super().setUp()

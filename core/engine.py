@@ -105,6 +105,7 @@ class AnimeDownloader:
                  debug_mode=False, should_cancel=None):
         self._settings = settings
         self._should_cancel = should_cancel or (lambda: False)
+        self._cancel_seen = False   # latched: the caller clears its flag once the task has ended
         self._fail_reason = ''
         self._cookie_store = cookies
         self._cookies = cookies.read()
@@ -817,8 +818,14 @@ class AnimeDownloader:
         temp_filename = _config.legalize_filename(temp_filename)
         return temp_filename
 
-    def __stop_segments_if_cancelled(self, temp_dir):
+    def __stop_segments_if_cancelled(self, temp_dir, threads):
         if self._should_cancel():
+            self._cancel_seen = True
+            # Segments already on the wire hold their file open (it cannot be
+            # deleted under them) and would report progress after the task ended.
+            deadline = time.time() + 15
+            for t in threads:
+                t.join(max(0, deadline - time.time()))
             shutil.rmtree(temp_dir, ignore_errors=True)
             raise DownloadCancelled()
 
@@ -891,7 +898,7 @@ class AnimeDownloader:
 
             # display completion percentage
             nonlocal finished_chunk_counter
-            if self._should_cancel():
+            if failed_flag or self._cancel_seen or self._should_cancel():
                 # the task row is gone; a late percentage would bring it back
                 limiter.release()
                 return
@@ -914,7 +921,7 @@ class AnimeDownloader:
 
         chunk_tasks_list = []
         for chunk in chunk_list:
-            self.__stop_segments_if_cancelled(temp_dir)
+            self.__stop_segments_if_cancelled(temp_dir, chunk_tasks_list)
             chunk_uri = url_path + '/' + chunk
             task = threading.Thread(target=download_chunk, args=(chunk_uri,))
             chunk_tasks_list.append(task)
@@ -924,7 +931,7 @@ class AnimeDownloader:
 
         for task in chunk_tasks_list:  # wait for all tasks to finish
             while True:
-                self.__stop_segments_if_cancelled(temp_dir)
+                self.__stop_segments_if_cancelled(temp_dir, chunk_tasks_list)
                 if failed_flag:
                     self._log(self._sn, '下載失敗', filename, status=1)
                     self._fail_reason = '影片分段下載失敗'

@@ -6,6 +6,7 @@ The HTTP layer and ffmpeg are replaced; files go to a scratch directory.
 """
 
 import os
+import time
 import unittest
 from unittest import mock
 
@@ -38,7 +39,10 @@ class Segments(unittest.TestCase):
             self.fetched.append(url)
             if url.endswith('.ts') and self.cancel_at == len([u for u in self.fetched if u.endswith('.ts')]):
                 self.cancel = True
+            if url.endswith(self.slow):
+                time.sleep(0.4)
             return mock.Mock(text=M3U8, content=b'x')
+        self.slow = '(none)'
         self.cancel_at = None
         for name, new in (('__request', request), ('__get_m3u8_dict', lambda: None)):
             setattr(self.a, '_AnimeDownloader' + name, new)
@@ -75,6 +79,19 @@ class Segments(unittest.TestCase):
             self.a.download('1080')
         self.assertLess(len([u for u in self.fetched if u.endswith('.ts')]), 6)
         self.assertEqual(self.outputs(), [])
+
+    def test_a_segment_in_flight_leaves_nothing_behind(self):
+        # The daemon clears its flag as soon as the download has stopped; a segment
+        # finishing after that used to bring the task row back for good.
+        self.a._settings['multi_downloading_segment'] = 2
+        self.slow, self.cancel_at = '_0.ts', 2
+        with self.ffmpeg(0), self.assertRaises(DownloadCancelled):
+            self.a.download('1080')
+        self.cancel = False
+        reported = len(self.done)
+        time.sleep(0.6)
+        self.assertEqual(len(self.done), reported)
+        self.assertEqual([f for _, _, files in os.walk(os.path.join(self.dir, 'tmp')) for f in files], [])
 
 
 if __name__ == '__main__':
