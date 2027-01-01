@@ -86,21 +86,21 @@ class LegalizeFilename(unittest.TestCase):
 # ---------------------------------------------------------------------------
 class LoadsConfig(unittest.TestCase):
     def test_program_written_json(self):
-        text = json.dumps({'bangumi_dir': 'F:\\capture', 'temp_dir': 'F:\\capture\\.temp'})
-        self.assertEqual(loads_config(text), {'bangumi_dir': 'F:\\capture',
-                                              'temp_dir': 'F:\\capture\\.temp'})
+        text = json.dumps({'bangumi_dir': 'D:\\videos', 'temp_dir': 'D:\\videos\\.temp'})
+        self.assertEqual(loads_config(text), {'bangumi_dir': 'D:\\videos',
+                                              'temp_dir': 'D:\\videos\\.temp'})
 
     def test_round_trip_does_not_double_backslashes(self):
-        value = {'bangumi_dir': 'F:\\capture\\anime'}
+        value = {'bangumi_dir': 'D:\\videos\\anime'}
         for _ in range(3):
             value = loads_config(json.dumps(value))
-        self.assertEqual(value['bangumi_dir'], 'F:\\capture\\anime')
+        self.assertEqual(value['bangumi_dir'], 'D:\\videos\\anime')
 
     def test_hand_typed_raw_windows_path(self):
-        # a human typed  "F:\capture"  (one backslash) -- invalid JSON escape \c
-        text = '{"bangumi_dir": "F:\\capture", "temp_dir": "F:\\capture\\.temp"}'
-        self.assertEqual(loads_config(text), {'bangumi_dir': 'F:\\capture',
-                                              'temp_dir': 'F:\\capture\\.temp'})
+        # a human typed  "D:\videos"  (one backslash) -- invalid JSON escape \v
+        text = '{"bangumi_dir": "D:\\videos", "temp_dir": "D:\\videos\\.temp"}'
+        self.assertEqual(loads_config(text), {'bangumi_dir': 'D:\\videos',
+                                              'temp_dir': 'D:\\videos\\.temp'})
 
     def test_hand_typed_raw_path_that_is_a_valid_json_escape(self):
         # "F:\temp" is ALSO valid JSON (\t = TAB), so json.loads succeeds and the
@@ -113,7 +113,7 @@ class LoadsConfig(unittest.TestCase):
 
     def test_escapes_outside_path_keys_are_untouched(self):
         # a newline in a message suffix is a legitimate value, not a broken path
-        text = json.dumps({'temp_dir': 'F:\\capture', 'coolq_settings': {'message_suffix': 'a\nb'},
+        text = json.dumps({'temp_dir': 'D:\\videos', 'coolq_settings': {'message_suffix': 'a\nb'},
                            'customized_video_filename_suffix': 'x\ty'})
         got = loads_config(text)
         self.assertEqual(got['coolq_settings']['message_suffix'], 'a\nb')

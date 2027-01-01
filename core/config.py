@@ -42,7 +42,7 @@ config_path = os.path.join(data_dir, 'config.json')
 sn_list_path = os.path.join(data_dir, 'sn_list.txt')
 cookie_path = os.path.join(data_dir, 'cookie.txt')
 logs_dir = os.path.join(data_dir, 'logs')
-AniGamerDownloader_version = 'v0.2.0'
+AniGamerDownloader_version = 'v0.2.1'
 latest_config_version = 17.6
 latest_database_version = 2.0
 max_multi_thread = 5
@@ -517,7 +517,7 @@ def __loads_config(text):
 
     So: parse as-is first, and only fall back to the escaping hack when that
     fails -- which is exactly the case it was written for (a human typed
-    ``F:\\capture`` into the file by hand).
+    ``D:\\videos`` into the file by hand).
 
     A hand-typed path can also form a VALID escape (``F:\\temp`` is a TAB), so
     the parse succeeds and the fallback never runs. Control characters cannot

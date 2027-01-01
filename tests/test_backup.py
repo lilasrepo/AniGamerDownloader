@@ -12,7 +12,7 @@ import tests  # noqa: F401  (installs the no-network guard)
 from core import backup
 from core.backup import RestoreError
 
-GOOD_CONFIG = json.dumps({'config_version': 17.5, 'bangumi_dir': 'F:\\capture'}).encode('utf-8')
+GOOD_CONFIG = json.dumps({'config_version': 17.5, 'bangumi_dir': 'D:\\videos'}).encode('utf-8')
 GOOD_DB = b'SQLite format 3\x00' + b'\x00' * 100
 
 

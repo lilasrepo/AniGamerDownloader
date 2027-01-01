@@ -125,11 +125,11 @@ class Update(DbTestCase):
         self.seed(FakeAnime(10, 't', 'n', '1'))
         db.update_db(self.path, FakeAnime(10, 't', 'n', '1', video_size=734003200,
                                           upload_succeed_flag=True, video_resolution=1080,
-                                          local_video_path=r'F:\capture\t\t [1].mp4'))
+                                          local_video_path=r'D:\videos\t\t [1].mp4'))
         row = db.read_db(self.path, 10)
         self.assertEqual((row['status'], row['remote_status'], row['resolution'],
                           row['file_size'], row['local_file_path']),
-                         (1, 1, 1080, 734003200, r'F:\capture\t\t [1].mp4'))
+                         (1, 1, 1080, 734003200, r'D:\videos\t\t [1].mp4'))
         self.assertLockFree()
 
     def test_zero_size_download_stays_pending(self):
