@@ -182,17 +182,19 @@ def err_print(sn, err_msg, detail='', status=0, no_sn=False, prefix='',
 # diagnostics failure must not break the download path.
 
 _last_diag = None  # (step, path) of this process's most recent dump; doctor reads it
+_last_diag_http = None  # HTTP status that came with it, when the caller knew it
 
 
-def dump_diag(step, content, max_keep=20):
+def dump_diag(step, content, max_keep=20, http_status=None):
     """Save a raw site response to data/logs/diag/ and return the file path.
 
     step: short name of the parse boundary (e.g. 'getdeviceid'); non-word
     characters are sanitized for the filename.
     content: str or bytes of the offending response body.
+    http_status: status code of that response, for get_last_diag_http().
     Returns the written path, or None if the dump itself failed.
     """
-    global _last_diag
+    global _last_diag, _last_diag_http
     try:
         diag_dir = os.path.join(_default_logs_dir(), 'diag')
         os.makedirs(diag_dir, exist_ok=True)
@@ -209,6 +211,7 @@ def dump_diag(step, content, max_keep=20):
         for old in dumps[:max(0, len(dumps) - max_keep)]:
             os.remove(os.path.join(diag_dir, old))
         _last_diag = (str(step), path)
+        _last_diag_http = http_status
         return path
     except Exception:
         return None
@@ -218,6 +221,11 @@ def get_last_diag():
     return _last_diag
 
 
+def get_last_diag_http():
+    return _last_diag_http
+
+
 def reset_last_diag():
-    global _last_diag
+    global _last_diag, _last_diag_http
     _last_diag = None
+    _last_diag_http = None

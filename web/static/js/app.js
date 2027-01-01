@@ -1495,14 +1495,14 @@ function formatDoctor(r) {
 	for (const s of (r.steps || [])) {
 		lines.push((s.ok ? '✓ ' : '✗ ') + s.name + ' — ' + s.detail);
 	}
-	lines.push(r.ok ? '結果：正常，各步驟皆通過。' : '結果：異常。');
+	lines.push('結果：' + (r.verdict_text || (r.ok ? '正常。' : '異常。')));
 	if (!r.ok && r.first_broken) lines.push('中斷步驟代碼：' + r.first_broken + '（對照 docs/SITE_API.md 找對應端點）');
 	if (!r.ok && r.diag) lines.push('原始回應：' + r.diag);
 	return lines.join('\n');
 }
 
 async function runDoctor() {
-	if (!confirm('網站健檢會對動畫瘋發出一次真實解析請求（等同一次手動查詢），確定執行？')) return;
+	if (!confirm('網站健檢會對動畫瘋跑一次真實解析（約 11 個請求，等同一次手動查詢），確定執行？')) return;
 	const btn = byId('doctorBtn');
 	const out = byId('doctorResult');
 	const prevText = btn.textContent;

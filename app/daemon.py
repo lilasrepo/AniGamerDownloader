@@ -49,7 +49,7 @@ from core.engine import AnimeDownloader, TryTooManyTimeError
 from core.cookies import CookieStore
 from core.danmu import Danmu
 from core.types import DownloadCancelled, Paths
-from core.logging import err_print, get_last_diag, reset_last_diag
+from core.logging import err_print, get_last_diag, get_last_diag_http, reset_last_diag
 from core import db as _db
 from core.queue_store import OUTCOME_OK, OUTCOME_FAILED, OUTCOME_NEUTRAL, OUTCOME_BLOCKED
 from app import notify
@@ -286,15 +286,50 @@ def build_anime(sn, parent=None):
     return anime
 
 
+# doctor() verdicts. 'unknown' = the check could not measure; never read it as healthy.
+DOCTOR_OK, DOCTOR_SITE, DOCTOR_ACCOUNT, DOCTOR_UNKNOWN = 'ok', 'site', 'account', 'unknown'
+DOCTOR_VERDICT_TEXT = {
+    DOCTOR_OK: '正常，各步驟皆通過。',
+    DOCTOR_SITE: '網站可能改版，程式需要修正。',
+    DOCTOR_ACCOUNT: '帳號或權限問題，不是網站改版。請先跑「帳號健檢」或重新登入。',
+    DOCTOR_UNKNOWN: '無法判斷，這次沒有測出結果（不代表正常）。請看上面的說明，稍後再試一次。',
+}
+
+
+def _doctor_default_sn(rows):
+    """The downloaded episode that makes the strictest test: highest recorded
+    resolution first, then the series with the most known episodes."""
+    done = [r for r in rows if r['status'] == 1 and r['resolution']]
+    if done:
+        size = {}
+        for r in rows:
+            size[r['anime_name']] = size.get(r['anime_name'], 0) + 1
+        return max(done, key=lambda r: (r['resolution'], size[r['anime_name']], -r['sn']))['sn']
+    return next(iter(Config.read_sn_list()), None)
+
+
+def _doctor_dump_verdict(step, http):
+    """What a raw-response dump left by the engine says about the cause."""
+    if step == 'token-error':
+        return DOCTOR_ACCOUNT
+    if isinstance(http, int) and (http in (403, 429) or http >= 500):
+        return DOCTOR_UNKNOWN  # refused or temporarily down; says nothing about the format
+    return DOCTOR_SITE
+
+
 def doctor(sn=None):
     """On-demand site health check — the front line of self-repair.
 
     Runs ONE real parse chain against 動畫瘋 (exactly the traffic of a single
-    manual lookup) and reports which step, if any, broke. It deliberately reuses
-    ``build_anime()`` + ``get_m3u8_dict()`` so the real header / CookieStore /
-    one-shot cookie-refresh contract is exercised — a hand-rolled request could
-    silently consume a BAHARUNE refresh without persisting it, which is the actual
-    account-ban risk.
+    manual lookup, about 11 requests for a VIP) and reports which step, if any,
+    broke. It deliberately reuses ``build_anime()`` + ``get_m3u8_dict()`` so the
+    real header / CookieStore / one-shot cookie-refresh contract is exercised — a
+    hand-rolled request could silently consume a BAHARUNE refresh without
+    persisting it, which is the actual account-ban risk.
+
+    What the site returns is also compared with what the db recorded when it
+    worked (episodes, resolution): a page that parses into the wrong thing raises
+    no error, so only an independent expectation can catch it.
 
     NOT scheduled or polled anywhere: extra automated traffic to the site is a ban
     risk. Trigger it manually via the CLI (``--doctor``) or the 儀表板 dashboard
@@ -302,66 +337,121 @@ def doctor(sn=None):
 
     Returns a dict::
 
-        {'sn': int|None, 'ok': bool,
+        {'sn': int|None, 'ok': bool,   # ok == (verdict == 'ok')
+         'verdict': 'ok'|'site'|'account'|'unknown', 'verdict_text': str,
          'steps': [{'name': str, 'ok': bool, 'detail': str}, ...],
          'first_broken': str|None,   # the diag step name, e.g. 'token'
          'diag': str|None,           # path to the raw-response dump
-         'error': str}               # only present on setup errors (empty sn_list)
+         'error': str}               # only present on setup errors
 
-    ``first_broken`` / ``diag`` come from :func:`core.logging.get_last_diag` — the
-    raw dump the engine saved at the boundary that failed. Cross-reference the step
-    name in docs/SITE_API.md to find the endpoint to repair.
+    Cross-reference ``first_broken`` in docs/SITE_API.md to find the endpoint to
+    repair.
     """
+    steps = []
+
+    def result(verdict, broken=None, diag=None, **extra):
+        return dict({'sn': sn, 'ok': verdict == DOCTOR_OK, 'verdict': verdict,
+                     'verdict_text': DOCTOR_VERDICT_TEXT[verdict], 'steps': steps,
+                     'first_broken': broken, 'diag': diag}, **extra)
+
+    def step(name, ok, detail):
+        steps.append({'name': name, 'ok': ok, 'detail': detail})
+
+    def dumped(name, hint):
+        # the engine stopped at a parse boundary and saved the raw response
+        broken, diag = get_last_diag()
+        http = get_last_diag_http()
+        step(name, False, '解析中斷於「' + broken + '」' + ('（HTTP ' + str(http) + '）' if http else '')
+             + hint + '，原始回應已存於：' + diag)
+        return result(_doctor_dump_verdict(broken, http), broken, diag)
+
+    rows = read_db_all()
     if sn is None:
-        sn_dict = Config.read_sn_list()
-        if not sn_dict:
-            return {'sn': None, 'ok': False, 'steps': [], 'first_broken': None,
-                    'diag': None, 'error': 'sn_list.txt 是空的，請指定一個 sn 進行健檢'}
-        sn = next(iter(sn_dict))  # first entry in the file (dict preserves order)
+        sn = _doctor_default_sn(rows)
+        if sn is None:
+            return result(DOCTOR_UNKNOWN, error='資料庫沒有下載紀錄，sn_list.txt 也是空的，請指定一個 sn 進行健檢')
     try:
         sn = int(sn)
     except (TypeError, ValueError):
-        return {'sn': sn, 'ok': False, 'steps': [], 'first_broken': None,
-                'diag': None, 'error': 'sn 必須是數字'}
+        return result(DOCTOR_UNKNOWN, error='sn 必須是數字')
+    row = next((r for r in rows if r['sn'] == sn), None)
+    known = {r['sn'] for r in rows if row and r['anime_name'] == row['anime_name']} - {sn}
 
     err_print(sn, '網站健檢', '開始健檢（將對動畫瘋發出一次真實解析請求）', no_sn=False, status=0)
-    steps = []
 
     # Step 1: parse the anime page (title / episode list) by building the engine.
     # build_anime already swallows the engine's sys.exit / exceptions into
     # anime['failed']; a broken selector leaves a 'title-parse' dump behind.
+    name = '解析影片頁面 (標題/集數)'
     reset_last_diag()
     anime = build_anime(sn)
     if anime['failed'] or anime['anime'] is None:
-        last = get_last_diag()
-        broken, diag = last if last else (None, None)
-        detail = ('影片資訊解析失敗，原始回應已存於：' + diag) if diag \
-            else '影片資訊抓取失敗（可能是網路問題、Cookie 失效，或該 sn 不存在）'
-        steps.append({'name': '解析影片頁面 (標題/集數)', 'ok': False, 'detail': detail})
-        return {'sn': sn, 'ok': False, 'steps': steps, 'first_broken': broken, 'diag': diag}
+        if get_last_diag():
+            return dumped(name, '；若只有這個 sn 失敗，也可能是作品已下架')
+        step(name, False, '影片資訊抓取失敗：' + (anime.get('error') or '原因不明'))
+        return result(DOCTOR_UNKNOWN)
     a = anime['anime']
-    steps.append({'name': '解析影片頁面 (標題/集數)', 'ok': True,
-                  'detail': '標題《' + a.get_title() + '》，共 ' + str(len(a.get_episode_list())) + ' 集'})
+    episodes = a.get_episode_list()
 
-    # Step 2: obtain the master playlist (deviceid -> token -> m3u8 -> resolutions).
+    # Step 2: compare with the db. A renamed episode list does not fail, it just
+    # turns every series into a single episode, and new episodes stop coming.
+    found = '標題《' + a.get_title() + '》，共 ' + str(len(episodes)) + ' 集'
+    unverified = False
+    missing = known - set(episodes.values())
+    problem = ''
+    if missing:
+        problem = '資料庫已知的其他 ' + str(len(known)) + ' 集中，有 ' + str(len(missing)) + ' 集不在網站的集數列表'
+    elif row and a.get_episode() != row['episode']:
+        problem = '集數解析為「' + a.get_episode() + '」，資料庫紀錄是「' + row['episode'] + '」'
+    if problem:
+        diag = a.dump_page('episode-list')
+        step(name, False, found + '；' + problem + '。原始回應已存於：' + str(diag))
+        return result(DOCTOR_SITE, 'episode-list', diag)
+    if known:
+        found += '，資料庫已知的其他 ' + str(len(known)) + ' 集都在列表中'
+    elif len(episodes) <= 1:
+        unverified = True
+        found += '；只有單集，且資料庫沒有同作品的其他集可比對，無法確認集數列表是否正常'
+    step(name, not unverified, found)
+
+    # Step 3: obtain the master playlist (deviceid -> token -> m3u8 -> resolutions).
     # The engine reports parse failures via sys.exit(1) (SystemExit), so catch
     # BaseException; re-raise KeyboardInterrupt so Ctrl+C still works from the CLI.
+    name = '取得播放清單 (deviceid/token/m3u8)'
     reset_last_diag()
     try:
         m3u8_dict = a.get_m3u8_dict()
-        resolutions = sorted(m3u8_dict.keys(), key=lambda x: int(x), reverse=True)
-        steps.append({'name': '取得播放清單 (deviceid/token/m3u8)', 'ok': True,
-                      'detail': '可用畫質：' + ', '.join(r + 'P' for r in resolutions)})
-        return {'sn': sn, 'ok': True, 'steps': steps, 'first_broken': None, 'diag': None}
     except KeyboardInterrupt:
         raise
-    except BaseException:
-        last = get_last_diag()
-        broken, diag = last if last else (None, None)
-        detail = ('解析中斷於「' + broken + '」，原始回應已存於：' + diag) if diag \
-            else '播放清單解析失敗（可能是網路問題、帳號權限或地區限制）'
-        steps.append({'name': '取得播放清單 (deviceid/token/m3u8)', 'ok': False, 'detail': detail})
-        return {'sn': sn, 'ok': False, 'steps': steps, 'first_broken': broken, 'diag': diag}
+    except BaseException as e:
+        if get_last_diag():
+            reason = '：' + a.fail_reason if a.fail_reason else ''
+            if get_last_diag()[0] == 'token-noad':
+                reason = '；也可能是地區限制（IP 不被認可）'
+            return dumped(name, reason)
+        if a.vip is False and settings['only_use_vip']:
+            step(name, False, '伺服器回報這次連線不是 VIP，而設定為只用 VIP 下載')
+            return result(DOCTOR_ACCOUNT)
+        step(name, False, '播放清單取得失敗：' + ('程式中止，請看日誌' if isinstance(e, SystemExit)
+                                          else type(e).__name__ + ' ' + str(e)))
+        return result(DOCTOR_UNKNOWN)
+
+    resolutions = sorted((int(r) for r in m3u8_dict), reverse=True)
+    detail = '可用畫質：' + ', '.join(str(r) + 'P' for r in resolutions)
+    recorded = row['resolution'] if row else 0
+    expected = recorded or int(settings['min_resolution'])
+    if resolutions[0] < expected:
+        detail += '；低於' + ('當時下載的 ' if recorded else '可接受下限 ') + str(expected) + 'P'
+        if not a.vip:
+            step(name, False, detail + '，且伺服器回報這次連線不是 VIP')
+            return result(DOCTOR_ACCOUNT)
+        if recorded:
+            step(name, False, detail + '，但帳號是 VIP')
+            return result(DOCTOR_SITE, 'resolution')
+        step(name, False, detail + '；沒有下載紀錄可比對，可能是舊作品本來就沒有高畫質')
+        return result(DOCTOR_UNKNOWN)
+    step(name, True, detail)
+    return result(DOCTOR_UNKNOWN if unverified else DOCTOR_OK)
 
 
 def _print_doctor_result(result):
@@ -373,14 +463,11 @@ def _print_doctor_result(result):
     for step in result.get('steps', []):
         mark = '✓' if step['ok'] else '✗'
         print('  ' + mark + ' ' + step['name'] + ' — ' + step['detail'])
-    if result.get('ok'):
-        print('結果：正常，各步驟皆通過。')
-    else:
-        print('結果：異常。')
-        if result.get('first_broken'):
-            print('  中斷步驟代碼：' + result['first_broken'] + '（對照 docs/SITE_API.md 找對應端點）')
-        if result.get('diag'):
-            print('  原始回應：' + result['diag'])
+    print('結果：' + result['verdict_text'])
+    if result.get('first_broken'):
+        print('  中斷步驟代碼：' + result['first_broken'] + '（對照 docs/SITE_API.md 找對應端點）')
+    if result.get('diag'):
+        print('  原始回應：' + result['diag'])
     print()
 
 

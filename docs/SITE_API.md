@@ -56,7 +56,10 @@ APP（mobile）模式走的是 `api.gamer.com.tw/mobile_app/anime/*`，端點不
 - **解析位置**：`__get_title`（約 187，Web 用 `soup.find('div','anime_name').h1.string`；APP 用 `data.anime.title`）、
   `__get_episode_list`（約 245）。
 - **壞掉症狀**：log 出現「ERROR: 找不到影片標題」，傾印 `title-parse`。
-  代表 sn 不存在、或頁面 HTML 結構／JSON 欄位改版（例如 `anime_name` class 改名）。
+  代表 sn 不存在、或頁面 HTML 結構／JSON 欄位改版（例如 `anime_name` class 改名、`h1` 內多了一層標籤）。
+- **集數列表 → `episode-list`**：`section.season` 改名時引擎**不會報錯**，而是把每部作品都當成單集，
+  追番從此抓不到新集數。引擎分不出來，由網站健檢和資料庫已知的集數比對後回報並傾印頁面。
+  `section.season` 還在、但裡面的連結格式變了，則由引擎直接傾印。
 
 ### 2.2 取得裝置 ID → `getdeviceid`
 - **端點**：`GET https://ani.gamer.com.tw/ajax/getdeviceid.php`
@@ -70,7 +73,9 @@ APP（mobile）模式走的是 `api.gamer.com.tw/mobile_app/anime/*`，端點不
 - **請求位置**：`gain_access`（約 458）
 - **回應應有的樣子**：JSON 含 `vip`（布林）。若有 `error` 欄位代表需登入／分級限制。
 - **解析位置**：`__get_m3u8_dict` 主流程（`error` 檢查約 567；`vip` 檢查約 573）
-- **壞掉症狀**：log「token.php 回應中找不到 vip 欄位」，傾印 `token`。代表 token.php 回傳結構改版。
+- **壞掉症狀**：log「token.php 回應中找不到 vip 欄位」或「token.php 未回傳 JSON 物件 (HTTP xxx)」，傾印 `token`。
+  代表 token.php 回傳結構改版，或端點已被移除。
+- **回應帶 `error` 欄位**：傾印 `token-error`，log「收到錯誤」附站方訊息。這是帳號／分級限制，健檢歸為帳號問題。
 
 ### 2.4 廣告檢查（非 VIP）→ `token-noad`
 - **看廣告端點**：`GET https://ani.gamer.com.tw/ajax/videoCastcishu.php?sn=<sn>&s=194699`（開始）、
@@ -78,7 +83,7 @@ APP（mobile）模式走的是 `api.gamer.com.tw/mobile_app/anime/*`，端點不
 - **確認端點**：`GET https://ani.gamer.com.tw/ajax/token.php?sn=<sn>&device=<deviceid>&hash=<隨機>`
 - **請求＋解析位置**：`start_ad`/`skip_ad`（約 475）、`check_no_ad`（約 493）
 - **回應應有的樣子**：JSON 含 `time`；`time==1` 代表廣告已看完可下載。
-- **壞掉症狀**：log「token.php 回應中沒有 time 欄位」，傾印 `token-noad`。
+- **壞掉症狀**：log「token.php 回應中沒有 time 欄位」或「未回傳 JSON 物件」，傾印 `token-noad`。
   訊息會提示：**可能是地區限制（IP 不被動畫瘋認可），也可能是 API 改版**。
   VIP 帳號通常不會走到這一步（VIP 直接下載）。
 
@@ -115,6 +120,7 @@ APP（mobile）模式走的是 `api.gamer.com.tw/mobile_app/anime/*`，端點不
   程式用正則抓 `=\d+x\d+` 取直向像素當 key、抓 `chunklist` 那行當畫質網址。
 - **壞掉症狀**：log「master playlist 解析不到任何畫質」，傾印 `playlist`。
   代表 playlist 內部格式改變（解析度標記或 chunklist 命名規則變了）。
+- **`resolution`（只有健檢會回報，沒有傾印檔）**：解析成功，但最高畫質低於資料庫紀錄的下載畫質，而且帳號是 VIP。
 
 ### 2.7 chunklist 的 AES-128 金鑰 → `chunklist-aeskey`
 - **端點**：某畫質的 chunklist `.m3u8`（`get_m3u8_dict()` 產生的網址）
@@ -200,7 +206,10 @@ App 改版時這個 UA／版本號可能要跟著更新。
 ## 7. 壞掉時的修復流程（SOP）
 
 1. **跑健檢**：儀表板分頁按「網站健檢」，或指令 `python cli.py --doctor`（可加 sn）。
-2. **看中斷步驟代碼**：健檢會回報 `first_broken`（例如 `token-noad`）與傾印檔路徑。
+2. **看結果類型**：`site` 網站可能改版（往下做）／`account` 帳號問題（重新登入，不用修程式）／
+   `unknown` 無法判斷（斷線、HTTP 403／429／5xx；**不代表正常**，稍後再試）。
+   未指定 sn 時，健檢挑資料庫中下載畫質最高、已知集數最多的作品，拿紀錄當標準答案。
+   **再看中斷步驟代碼**：健檢會回報 `first_broken`（例如 `token-noad`）與傾印檔路徑。
 3. **打開原始回應**：到 `data/logs/diag/` 開最新那個檔（檔名含步驟代碼），看動畫瘋實際回了什麼。
 4. **對照本表**：用步驟代碼找到第 2 節對應端點、預期格式、與解析程式位置。
 5. **交給 AI 修**：把「本表該端點段落 + 那份原始回應 + 對應程式碼」一起貼給 AI，通常就能定位並修好解析。

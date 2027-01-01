@@ -107,6 +107,7 @@ class AnimeDownloader:
         self._should_cancel = should_cancel or (lambda: False)
         self._cancel_seen = False   # latched: the caller clears its flag once the task has ended
         self._fail_reason = ''
+        self._src_status = None     # HTTP status of the anime page (Web mode)
         self._vip = None            # token.php's answer for this session; None = not asked yet
         self._cookie_store = cookies
         self._cookies = cookies.read()
@@ -170,6 +171,15 @@ class AnimeDownloader:
         self.__get_episode()
         self.__get_episode_list()
 
+    @property
+    def vip(self):
+        # token.php's answer for this session; None = not asked yet
+        return self._vip
+
+    @property
+    def fail_reason(self):
+        return self._fail_reason
+
     def get_sn(self):
         return self._sn
 
@@ -208,6 +218,7 @@ class AnimeDownloader:
             req = f'https://ani.gamer.com.tw/animeVideo.php?sn={self._sn}'
             f = self.__request(req, no_cookies=True, use_pyhttpx=True)
             self._src = BeautifulSoup(f.content, "lxml")
+            self._src_status = f.status_code  # only read when parsing fails
 
     def __get_title(self):
         if self._settings['use_mobile_api']:
@@ -223,8 +234,10 @@ class AnimeDownloader:
             soup = self._src
             try:
                 self._title = soup.find('div', 'anime_name').h1.string  # extract title (contains episode number)
+                if not self._title:
+                    raise TypeError('h1 no longer holds plain text')
             except (TypeError, AttributeError):
-                diag_path = dump_diag('title-parse', str(self._src))
+                diag_path = dump_diag('title-parse', str(self._src), http_status=self._src_status)
                 self._log(self._sn, 'ERROR: 找不到影片標題',
                           '該 sn 可能不存在, 或動畫瘋網頁改版. 原始回應已存: ' + (diag_path or '(寫入失敗)'), status=1)
                 self._episode_list = {}
@@ -305,6 +318,19 @@ class AnimeDownloader:
                 self._log(self._sn, '集數列表',
                           '未找到集數列表, 以單集處理 (單集動畫屬正常; 若每部都如此則可能是網頁改版)', display=False)
                 self._episode_list[self._episode] = self._sn
+            except (ValueError, KeyError, IndexError, TypeError) as e:
+                diag_path = self.dump_page('episode-list')
+                self._log(self._sn, 'ERROR: 集數列表解析失敗',
+                          '動畫瘋網頁可能改版 (' + type(e).__name__ + '). 原始回應已存: '
+                          + (diag_path or '(寫入失敗)'), status=1)
+                sys.exit(1)
+
+    def dump_page(self, step):
+        # Save the anime page this instance parsed. Also used by the health check,
+        # which can tell a wrong episode list from a right one; the engine cannot.
+        src = self._src
+        text = json.dumps(src, ensure_ascii=False) if isinstance(src, dict) else str(src)
+        return dump_diag(step, text, http_status=self._src_status)
 
     def __init_header(self):
         # disguise as a browser
@@ -457,7 +483,7 @@ class AnimeDownloader:
         try:
             self._device_id = resp.json()['deviceid']
         except (ValueError, KeyError, TypeError):
-            diag_path = dump_diag('getdeviceid', resp.text)
+            diag_path = dump_diag('getdeviceid', resp.text, http_status=resp.status_code)
             self._log(self._sn, 'ERROR: getdeviceid.php 回應中找不到 deviceid',
                       'API 可能改版. 原始回應已存: ' + (diag_path or '(寫入失敗)'), status=1)
             sys.exit(1)
@@ -470,7 +496,22 @@ class AnimeDownloader:
             req = 'https://ani.gamer.com.tw/ajax/token.php?adID=0&sn=' + str(
                 self._sn) + "&device=" + self._device_id + "&hash=" + _random_string(12)
         # returns basic info, used to determine whether the account is VIP
-        return self.__request_json(req)
+        return self.__token_json(req, 'token')
+
+    def __token_json(self, req, step):
+        # Parsed here, not through __request_json, so that a removed endpoint (an HTML
+        # error page) leaves its raw response behind instead of a bare traceback.
+        resp = self.__request(req)
+        try:
+            data = resp.json()
+            if not isinstance(data, dict):
+                raise ValueError('not a JSON object')
+            return data
+        except ValueError:
+            diag_path = dump_diag(step, resp.text, http_status=resp.status_code)
+            self._log(self._sn, 'ERROR: token.php 未回傳 JSON 物件 (HTTP ' + str(resp.status_code) + ')',
+                      '端點可能已被移除或改版. 原始回應已存: ' + (diag_path or '(寫入失敗)'), status=1)
+            sys.exit(1)
 
     def is_guest_session(self):
         # True when this engine instance is (or has fallen back to) an anonymous
@@ -561,7 +602,7 @@ class AnimeDownloader:
             try:
                 self._playlist = resp.json()
             except ValueError:
-                diag_path = dump_diag('m3u8-json', resp.text)
+                diag_path = dump_diag('m3u8-json', resp.text, http_status=resp.status_code)
                 self._log(self._sn,
                           'ERROR: 取得播放清單的 API 未回傳 JSON (HTTP ' + str(resp.status_code) + ')',
                           '端點可能已被移除或改版. 原始回應已存: ' + (diag_path or '(寫入失敗)'), status=1)
@@ -600,7 +641,7 @@ class AnimeDownloader:
 
             req = "https://ani.gamer.com.tw/ajax/token.php?sn=" + str(
                 self._sn) + "&device=" + self._device_id + "&hash=" + random_string(12)
-            resp = self.__request_json(req)
+            resp = self.__token_json(req, 'token-noad')
             if 'time' in resp.keys():
                 if not resp['time'] == 1:
                     self._log(self._sn, '廣告似乎還沒去除, 追加等待2秒, 剩餘重試次數 ' + str(error_count), status=1)
@@ -656,7 +697,7 @@ class AnimeDownloader:
             except IndexError:
                 m3u8_dict = {}  # inner-line format changed; report below with the raw playlist
             if not m3u8_dict:
-                diag_path = dump_diag('playlist', f.content)
+                diag_path = dump_diag('playlist', f.content, http_status=f.status_code)
                 self._log(self._sn, 'ERROR: master playlist 解析不到任何畫質',
                           '播放清單格式可能改變. 原始回應已存: ' + (diag_path or '(寫入失敗)'), status=1)
                 sys.exit(1)
@@ -673,8 +714,11 @@ class AnimeDownloader:
         # received an error response
         # possibly a restricted-rating anime requiring login
         if 'error' in user_info.keys():
+            dump_diag('token-error', json.dumps(user_info, ensure_ascii=False))
+            err = user_info['error'] if isinstance(user_info['error'], dict) else {'message': user_info['error']}
             msg = '《' + self._title + '》 '
-            msg = msg + 'code=' + str(user_info['error']['code']) + ' message: ' + user_info['error']['message']
+            msg = msg + 'code=' + str(err.get('code')) + ' message: ' + str(err.get('message'))
+            self._fail_reason = msg
             self._log(self._sn, '收到錯誤', msg, status=1)
             sys.exit(1)
 
