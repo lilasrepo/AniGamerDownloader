@@ -52,7 +52,7 @@ from core.types import DownloadCancelled, Paths
 from core.logging import err_print, get_last_diag, get_last_diag_http, reset_last_diag
 from core import db as _db
 from core.queue_store import OUTCOME_OK, OUTCOME_FAILED, OUTCOME_NEUTRAL, OUTCOME_BLOCKED
-from app import notify
+from app import catalog, notify
 from app.state import AppState
 
 # ---------------------------------------------------------------------------
@@ -320,9 +320,10 @@ def _doctor_dump_verdict(step, http):
 def doctor(sn=None):
     """On-demand site health check — the front line of self-repair.
 
-    Runs ONE real parse chain against 動畫瘋 (exactly the traffic of a single
-    manual lookup, about 11 requests for a VIP) and reports which step, if any,
-    broke. It deliberately reuses ``build_anime()`` + ``get_m3u8_dict()`` so the
+    Runs ONE real parse chain against 動畫瘋 (11 requests for a VIP), fetches and
+    decodes one video segment (3), then reads each 探索 page once, anonymously (4),
+    and reports which step, if any, broke. 探索 is only read after the download
+    chain passed: a site that refuses us gets no further requests. It deliberately reuses ``build_anime()`` + ``get_m3u8_dict()`` so the
     real header / CookieStore / one-shot cookie-refresh contract is exercised — a
     hand-rolled request could silently consume a BAHARUNE refresh without
     persisting it, which is the actual account-ban risk.
@@ -451,6 +452,40 @@ def doctor(sn=None):
         step(name, False, detail + '；沒有下載紀錄可比對，可能是舊作品本來就沒有高畫質')
         return result(DOCTOR_UNKNOWN)
     step(name, True, detail)
+
+    # Step 4: one segment of the best quality, decrypted and decoded by ffmpeg.
+    name = '下載並解密一個影片分段'
+    reset_last_diag()
+    try:
+        count, size = a.probe_segment(str(resolutions[0]))
+    except KeyboardInterrupt:
+        raise
+    except BaseException as e:
+        if get_last_diag():
+            return dumped(name, '')
+        step(name, False, '分段檢查失敗：' + type(e).__name__ + ' ' + str(e))
+        return result(DOCTOR_UNKNOWN)
+    step(name, True, '全片 ' + str(count) + ' 段，已解開第 1 段，實際畫面 ' + size)
+
+    # Step 5: the 探索 pages. Independent of downloading, so say that downloads work.
+    reset_last_diag()
+    verdict, broken, diag = DOCTOR_OK, None, None
+    for name, problem, detail in catalog.probe(sn):
+        step(name, not problem, problem or detail)
+        if problem:
+            last = get_last_diag()
+            cause = _doctor_dump_verdict(last[0], get_last_diag_http()) if last else DOCTOR_UNKNOWN
+            if cause == DOCTOR_UNKNOWN:
+                if verdict == DOCTOR_OK:
+                    verdict, (broken, diag) = cause, last or (None, None)
+                break  # refused or offline: do not keep asking
+            if verdict == DOCTOR_OK:
+                verdict, (broken, diag) = cause, last
+        reset_last_diag()
+    if verdict == DOCTOR_SITE:
+        return result(verdict, broken, diag, verdict_text='下載功能正常，但「探索」分頁的網頁可能改版，程式需要修正。')
+    if verdict == DOCTOR_UNKNOWN:
+        return result(verdict, broken, diag, verdict_text='下載功能正常，但「探索」分頁這次無法判斷，稍後再試一次。')
     return result(DOCTOR_UNKNOWN if unverified else DOCTOR_OK)
 
 

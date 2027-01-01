@@ -29,12 +29,13 @@ anime/v1/video_src.php     取得 master playlist 的網址（data.srcUseCases[]
         │
         ▼
 master playlist (.m3u8)     列出各畫質對應的 chunklist 網址 → 解析成 {畫質: 網址}
-        │                   [到這裡 get_m3u8_dict() 結束，網站健檢也檢查到這一步]
+        │                   [到這裡 get_m3u8_dict() 結束]
         ▼
 chunklist (.m3u8)           某個畫質的分段清單，內含 AES-128 金鑰 URI + 各 ts 分段
         │                   [核心] download() 內
         ▼
 key.m3u8key + *.ts          下載金鑰與所有 ts 分段 → ffmpeg 解密合併成 mp4
+                            [網站健檢只抓第 1 段，確認 ffmpeg 解得開]
 ```
 
 APP（mobile）模式走的是 `api.gamer.com.tw/mobile_app/anime/*`，端點不同但步驟一一對應（見第 3 節）。
@@ -122,13 +123,18 @@ APP（mobile）模式走的是 `api.gamer.com.tw/mobile_app/anime/*`，端點不
   代表 playlist 內部格式改變（解析度標記或 chunklist 命名規則變了）。
 - **`resolution`（只有健檢會回報，沒有傾印檔）**：解析成功，但最高畫質低於資料庫紀錄的下載畫質，而且帳號是 VIP。
 
-### 2.7 chunklist 的 AES-128 金鑰 → `chunklist-aeskey`
+### 2.7 chunklist、金鑰與分段 → `chunklist-aeskey` 等
 - **端點**：某畫質的 chunklist `.m3u8`（`get_m3u8_dict()` 產生的網址）
-- **請求＋解析位置**：`download()` 內（約 727-737）
+- **請求＋解析位置**：`__read_chunklist`、`__fetch_key`（下載與健檢共用）；健檢入口 `probe_segment`
 - **回應應有的樣子**：chunklist m3u8 內含 `#EXT-X-KEY:METHOD=AES-128,URI="<金鑰網址>"`，
   以及多行 `media_b....ts` 分段。程式用正則 `(?<=AES-128,URI=")(.*)(?=")` 抓金鑰網址。
 - **壞掉症狀**：log「chunklist 找不到 AES-128 金鑰 URI」，傾印 `chunklist-aeskey`。
-  代表加密方式或 chunklist 格式改變。**注意：這一步發生在實際下載時，網站健檢不會走到（健檢只到 2.6）。**
+  代表加密方式或 chunklist 格式改變。
+- **其他步驟代碼**：
+  - `chunklist-segments`：找不到 `media_b....ts`，分段檔命名改了。
+  - `segment-key`：金鑰網址回傳的不是 16 bytes，多半是錯誤頁。
+  - `segment`（只有健檢）：第 1 個分段回傳 HTTP 錯誤。
+  - `segment-decode`（只有健檢）：分段抓得到但 ffmpeg 解不開；傾印檔是 chunklist 加 ffmpeg 訊息。
 
 ---
 
@@ -173,6 +179,8 @@ App 改版時這個 UA／版本號可能要跟著更新。
 - **目錄卡片的 sn 是作品 sn（`animeRef`），不是影片 sn。** 片單需要影片 sn，所以「加入追番」前會讀一次轉址；
   查過評分的作品已經知道對應（`ref_to_sn`），就不再發請求。
 - 失敗時原始回應傾印為 `data/logs/diag/*catalog-<步驟>*`，修復流程同第 7 節。
+- **網站健檢**在下載鏈通過後，會用 `app/catalog.probe()` 各讀一次（4 個匿名請求，不讀也不寫快取），
+  並檢查介面要用的欄位是否整批變空。這裡壞掉時，健檢會註明下載功能正常。
 
 ---
 

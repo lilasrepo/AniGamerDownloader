@@ -41,7 +41,7 @@ class Segments(unittest.TestCase):
                 self.cancel = True
             if url.endswith(self.slow):
                 time.sleep(0.4)
-            return mock.Mock(text=M3U8, content=b'x')
+            return mock.Mock(text=M3U8, content=b'x' * 16)
         self.slow = '(none)'
         self.cancel_at = None
         for name, new in (('__request', request), ('__get_m3u8_dict', lambda: None)):
@@ -72,6 +72,21 @@ class Segments(unittest.TestCase):
         self.assertIn('合併失敗', r.error)
         self.assertEqual((self.a.video_size, self.outputs()), (0, []))
         self.assertTrue(self.done[-1].done)
+
+    def broken_site(self, text=M3U8, content=b'x' * 16):
+        dumps = []
+        request = lambda url, **k: self.fetched.append(url) or mock.Mock(text=text, content=content, status_code=200)
+        setattr(self.a, '_AnimeDownloader__request', request)
+        with mock.patch.object(engine, 'dump_diag', lambda step, *a, **k: dumps.append(step)), \
+                self.assertRaises(SystemExit):
+            self.a.download('1080')
+        return dumps, len(self.fetched)
+
+    def test_renamed_segments_are_named_as_the_cause(self):
+        self.assertEqual(self.broken_site(text=M3U8.replace('media_b1', 'seg')), (['chunklist-segments'], 1))
+
+    def test_an_error_page_instead_of_the_key_stops_before_any_segment(self):
+        self.assertEqual(self.broken_site(content=b'File not found.'), (['segment-key'], 2))
 
     def test_cancel_stops_requesting_segments(self):
         self.cancel_at = 2

@@ -123,7 +123,7 @@ def _get(url, step, allow_redirects=True):
         finally:
             _last_request = time.time()
     if resp.status_code >= 400:
-        dump_diag('catalog-' + step, resp.content)
+        dump_diag('catalog-' + step, resp.content, http_status=resp.status_code)
         raise CatalogError('網站回應 HTTP ' + str(resp.status_code) + '（' + step + '）')
     return resp
 
@@ -244,6 +244,62 @@ def resolve_ref(ref_sn):
         _load()['ref_to_sn'][str(ref_sn)] = sn
         _save()
     return sn
+
+
+# ---------------------------------------------------------------------------
+# health check
+# ---------------------------------------------------------------------------
+
+def probe(sn):
+    """One fresh read of each 探索 page, for the site health check (4 requests).
+
+    Yields ``(name, problem, detail)``; ``problem`` is '' when fine. Ignores and
+    never writes the cache. Beyond "did it parse" it checks that the fields the UI
+    shows are filled: a renamed class inside a card parses into empty strings.
+    """
+    def blank(items, *keys):
+        # a field is broken when NO item has it; single gaps are normal
+        return [k for k in keys if not any(i[k] not in ('', None) for i in items)]
+
+    def run(name, step, url, func, check, **kwargs):
+        try:
+            resp = _get(url, step, **kwargs)
+            value = func(resp) if step == 'ref' else _parse(step, func, resp)
+            problem, detail = check(value)
+            if problem:
+                dump_diag('catalog-' + step, resp.content)
+            return value, (name, problem, detail)
+        except CatalogError as e:
+            return None, (name, str(e), '')
+
+    def check_items(value, *keys):
+        items = value['items'] if isinstance(value, dict) else value
+        if not items:
+            return '頁面讀得到，但一部作品都解析不出來', ''
+        empty = blank(items, *keys)
+        if isinstance(value, dict) and value['last_page'] <= 1:
+            empty.append('last_page')
+        return ('所有作品都缺少欄位：' + ', '.join(empty) if empty else ''), str(len(items)) + ' 部'
+
+    yield run('探索：每週時刻表', 'schedule', parse.SITE, parse.parse_week_schedule,
+              lambda v: check_items(v, 'weekday', 'time', 'name', 'episode'))[1]
+
+    listing, outcome = run('探索：目錄', 'list', _list_url(parse.ALL, parse.ALL, parse.ALL, parse.LIST_SORT_POPULAR, 1),
+                           parse.parse_anime_list,
+                           lambda v: check_items(v, 'name', 'year', 'episodes', 'views', 'image'))
+    yield outcome
+
+    def check_meta(v):
+        empty = [k for k in ('name', 'views') if v[k] in ('', None)]
+        return ('缺少欄位：' + ', '.join(empty) if empty else ''), v['name']
+    yield run('探索：作品評分資料', 'meta', parse.SITE + 'animeVideo.php?sn=' + str(int(sn)),
+              parse.parse_video_meta, check_meta)[1]
+
+    if listing and listing['items']:
+        yield run('探索：作品轉址', 'ref', parse.SITE + 'animeRef.php?sn=' + str(listing['items'][0]['ref_sn']),
+                  lambda resp: parse.video_sn_from_location(resp.headers.get('Location', '')),
+                  lambda v: ('' if v else '作品頁沒有轉到任何影片', '影片 sn ' + str(v)),
+                  allow_redirects=False)[1]
 
 
 # ---------------------------------------------------------------------------

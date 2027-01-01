@@ -37,6 +37,7 @@ import traceback
 import pyhttpx
 from bs4 import BeautifulSoup
 import re, time, os, platform, subprocess, requests, random, sys
+import tempfile
 from ftplib import FTP, FTP_TLS
 import socket
 import threading
@@ -50,6 +51,13 @@ from core import config as _config
 
 class TryTooManyTimeError(BaseException):
     pass
+
+
+# How a chunklist names its key and its segments. Shared by the download and by
+# probe_segment(), so the health check reads the playlist exactly as a download does.
+_KEY_URI = re.compile(r'(?<=AES-128,URI=")(.*)(?=")')
+_CHUNK_LINE = re.compile(r'media_b.+ts.*')
+_CHUNK_NAME = re.compile(r'media_b.+ts')
 
 
 def _noop_progress(sn, event):
@@ -879,6 +887,79 @@ class AnimeDownloader:
         if self._should_cancel():
             raise DownloadCancelled()
 
+    def __read_chunklist(self, m3u8_text, url_path, http_status=None):
+        """-> (key URI as written, key URL, segment lines); dumps and exits when either is missing."""
+        key_match = _KEY_URI.search(m3u8_text)  # extract the key URL
+        if key_match is None:
+            diag_path = dump_diag('chunklist-aeskey', m3u8_text, http_status=http_status)
+            self._log(self._sn, 'ERROR: chunklist 找不到 AES-128 金鑰 URI',
+                      '加密方式可能改變. 原始回應已存: ' + (diag_path or '(寫入失敗)'), status=1)
+            sys.exit(1)
+        original_key_uri = key_uri = key_match.group()
+        if not re.match(r'http.+', key_uri):
+            # https://github.com/miyouzi/aniGamerPlus/issues/46
+            # if it is not a full URI
+            key_uri = url_path + '/' + key_uri  # assemble the complete URI
+
+        chunk_list = _CHUNK_LINE.findall(m3u8_text)
+        if not chunk_list:
+            # used to go on without segments and end as a misleading ffmpeg merge failure
+            diag_path = dump_diag('chunklist-segments', m3u8_text, http_status=http_status)
+            self._log(self._sn, 'ERROR: chunklist 找不到影片分段',
+                      '分段檔命名可能改變. 原始回應已存: ' + (diag_path or '(寫入失敗)'), status=1)
+            sys.exit(1)
+        return original_key_uri, key_uri, chunk_list
+
+    def __fetch_key(self, key_uri):
+        resp = self.__request(key_uri, no_cookies=True)
+        if len(resp.content) != 16:  # an AES-128 key is 16 bytes; anything else is an error page
+            diag_path = dump_diag('segment-key', resp.content, http_status=resp.status_code)
+            self._log(self._sn, 'ERROR: 取得的金鑰不是 AES-128 金鑰 (HTTP ' + str(resp.status_code) + ')',
+                      '加密方式可能改變. 原始回應已存: ' + (diag_path or '(寫入失敗)'), status=1)
+            sys.exit(1)
+        return resp.content
+
+    def probe_segment(self, resolution):
+        """Health check: fetch ONE segment and prove ffmpeg can decrypt and decode it.
+
+        Three requests (chunklist, key, first segment), read by the same code as a
+        download; nothing reaches the library. Returns ``(segment count, 'WxH')``;
+        a broken step leaves a dump and exits like the rest of the parse chain.
+        """
+        url = self.get_m3u8_dict()[resolution]
+        url_path = os.path.split(url)[0]
+        resp = self.__request(url, no_cookies=True)
+        original_key_uri, key_uri, chunks = self.__read_chunklist(resp.text, url_path, resp.status_code)
+        key = self.__fetch_key(key_uri)
+        segment = self.__request(url_path + '/' + chunks[0], no_cookies=True)
+        if segment.status_code != 200:
+            dump_diag('segment', segment.content[:65536], http_status=segment.status_code)
+            sys.exit(1)
+
+        os.makedirs(self._temp_dir, exist_ok=True)
+        work = tempfile.mkdtemp(prefix=str(self._sn) + '-doctor-', dir=self._temp_dir)
+        try:
+            name = _CHUNK_NAME.findall(chunks[0])[0]
+            # the playlist up to its first segment, pointing at the local copies
+            head = resp.text[:resp.text.index(chunks[0])].replace(original_key_uri, 'key.m3u8key')
+            for filename, data in (('key.m3u8key', key), (name, segment.content),
+                                   ('one.m3u8', (head + name + '\n#EXT-X-ENDLIST\n').encode('utf-8'))):
+                with open(os.path.join(work, filename), 'wb') as f:
+                    f.write(data)
+            run = subprocess.run([self._ffmpeg_path, '-hide_banner', '-nostdin', '-allowed_extensions', 'ALL',
+                                  '-i', os.path.join(work, 'one.m3u8'), '-map', '0:v:0', '-frames:v', '1',
+                                  '-f', 'null', '-'],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60,
+                                 creationflags=(0x08000000 if os.name == 'nt' else 0))
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        out = run.stderr.decode('utf-8', 'replace')
+        size = re.search(r'Video: .*?\b(\d{2,5}x\d{2,5})\b', out)
+        if run.returncode != 0 or not size or not re.search(r'frame=\s*[1-9]', out):
+            dump_diag('segment-decode', resp.text + '\n\n--- ffmpeg ---\n' + out)
+            sys.exit(1)
+        return len(chunks), size.group(1)
+
     def __segment_download_mode(self, resolution=''):
         # set the file storage path
         filename = self.__get_filename(resolution)
@@ -896,25 +977,11 @@ class AnimeDownloader:
         with open(m3u8_path, 'w', encoding='utf-8') as f:  # save the m3u8 file locally
             f.write(m3u8_text)
             pass
-        key_match = re.search(r'(?<=AES-128,URI=")(.*)(?=")', m3u8_text)  # extract the key URL
-        if key_match is None:
-            diag_path = dump_diag('chunklist-aeskey', m3u8_text)
-            self._log(self._sn, 'ERROR: chunklist 找不到 AES-128 金鑰 URI',
-                      '加密方式可能改變. 原始回應已存: ' + (diag_path or '(寫入失敗)'), status=1)
-            sys.exit(1)
-        key_uri = key_match.group()
-        original_key_uri = key_uri
-
-        if not re.match(r'http.+', key_uri):
-            # https://github.com/miyouzi/aniGamerPlus/issues/46
-            # if it is not a full URI
-            key_uri = url_path + '/' + key_uri  # assemble the complete URI
+        original_key_uri, key_uri, chunk_list = self.__read_chunklist(m3u8_text, url_path)
 
         m3u8_key_path = os.path.join(temp_dir, 'key.m3u8key')  # key storage location
         with open(m3u8_key_path, 'wb') as f:  # save the key
-            f.write(self.__request(key_uri, no_cookies=True).content)
-
-        chunk_list = re.findall(r'media_b.+ts.*', m3u8_text)  # chunk
+            f.write(self.__fetch_key(key_uri))
 
         limiter = threading.Semaphore(self._settings['multi_downloading_segment'])  # chunk concurrent download limiter
         total_chunk_num = len(chunk_list)
@@ -922,7 +989,7 @@ class AnimeDownloader:
         failed_flag = False
 
         def download_chunk(uri):
-            chunk_name = re.findall(r'media_b.+ts', uri)[0]  # chunk filename
+            chunk_name = _CHUNK_NAME.findall(uri)[0]  # chunk filename
             chunk_local_path = os.path.join(temp_dir, chunk_name)  # chunk path
             nonlocal failed_flag
 
@@ -992,7 +1059,7 @@ class AnimeDownloader:
         # replace('\\', '\\\\') escapes the win path
         m3u8_text_local_version = m3u8_text.replace(original_key_uri, os.path.join(temp_dir, 'key.m3u8key')).replace('\\', '\\\\')
         for chunk in chunk_list:
-            chunk_filename = re.findall(r'media_b.+ts', chunk)[0]  # chunk filename
+            chunk_filename = _CHUNK_NAME.findall(chunk)[0]  # chunk filename
             chunk_path = os.path.join(temp_dir, chunk_filename).replace('\\', '\\\\')  # chunk local path
             m3u8_text_local_version = m3u8_text_local_version.replace(chunk, chunk_path)
         with open(m3u8_path, 'w', encoding='utf-8') as f:  # save the localized m3u8

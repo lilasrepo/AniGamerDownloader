@@ -1502,7 +1502,7 @@ function formatDoctor(r) {
 }
 
 async function runDoctor() {
-	if (!confirm('網站健檢會對動畫瘋跑一次真實解析（約 11 個請求，等同一次手動查詢），確定執行？')) return;
+	if (!confirm('網站健檢會對動畫瘋發出約 18 個真實請求（解析、1 個影片分段、探索頁面），約需 20～30 秒，確定執行？')) return;
 	const btn = byId('doctorBtn');
 	const out = byId('doctorResult');
 	const prevText = btn.textContent;

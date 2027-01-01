@@ -87,7 +87,7 @@
 								<button id="batchToggleBtn" type="button" class="btn btn-secondary" disabled
 									data-tip="暫停：停止排入新的下載任務，還沒開始的也會停下（正在下載的會跑完）。繼續：恢復自動排程。只影響「要不要找新任務」，不會中斷進行中的下載。">—</button>
 								<button id="doctorBtn" type="button" class="btn btn-secondary tip-end"
-									data-tip="網站健檢：對動畫瘋跑一次真實解析（約 11 個請求），逐步檢查「頁面解析 → deviceid → token → 播放清單」，並和資料庫紀錄的集數、畫質比對。結果會分辨是網站改版、帳號問題，還是無法判斷。不會自動排程，只在你按下時執行一次。">網站健檢</button>
+									data-tip="網站健檢：對動畫瘋發出約 18 個真實請求，逐步檢查「頁面解析 → deviceid → token → 播放清單 → 解密 1 個影片分段」和「探索」的網頁，並和資料庫紀錄的集數、畫質比對。不會下載整集。結果會分辨是網站改版、帳號問題，還是無法判斷。不會自動排程，只在你按下時執行一次。">網站健檢</button>
 							</div>
 						</div>
 					</div>
